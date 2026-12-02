@@ -7,19 +7,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import {
-  fetchOperatorDefinitions,
-  type Barrier,
-  type OperatorAnalysis,
-  type OperatorDefinition,
-} from '@/api'
-import BarrierInfo from './BarrierInfo.vue'
+import { fetchOperatorDefinitions, type OperatorAnalysis, type OperatorDefinition } from '@/api'
 
 const tabs = ['Barrieren', 'Operatoren'] as const
 type Tab = (typeof tabs)[number]
 const tab = defineModel<Tab>('tab', { required: true })
 const props = defineProps<{
-  barriers: Barrier[]
   analysis?: OperatorAnalysis
   status: 'idle' | 'loading' | 'ready' | 'error'
 }>()
@@ -100,7 +93,7 @@ function navigate(event: KeyboardEvent) {
       aria-labelledby="tab-Barrieren"
       tabindex="0"
     >
-      <BarrierInfo :barriers="barriers" />
+      <slot name="barriers" />
     </div>
     <div
       v-show="tab === 'Operatoren'"

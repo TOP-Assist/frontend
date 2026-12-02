@@ -6,7 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
 <script setup lang="ts">
-import { computed, ref, onMounted, watch } from 'vue'
+import { computed, ref, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import {
   analyzeText,
   analyzeOperators,
@@ -17,14 +17,16 @@ import {
   fetchParlanceWords,
   submitFeedback,
   translateText,
-  type Barrier,
-  type BarrierDefinition,
+  type BarrierType,
   type Feedback,
   type FeedbackRequest,
-  type ParlanceMatch,
   type ParlanceWord,
 } from '@/api'
 import { compareOperatorPositions } from '@/operatorHighlights'
+import { translationBarriers, translationParlance, type BarrierFocus } from '@/analysis/exploration'
+import { layoutAnalysis, type AnalysisLayout, type TokenRef } from '@/analysis/layout'
+import { useBarrierExploration } from '@/analysis/useBarrierExploration'
+import BarrierList from '@/components/BarrierList.vue'
 import FeedbackModal from '@/components/FeedbackModal.vue'
 import OperatorComparison from '@/components/OperatorComparison.vue'
 import RichTextarea from '@/components/RichTextarea.vue'
@@ -88,16 +90,41 @@ watch(
     comparisonStatus.value = undefined
     src_text_cached.value = ''
     wait_res.value = false
+    // An analysis still in flight is discarded, as it no longer matches the text.
+    if (analysisStatus.value === 'loading') analysisStatus.value = analysis.value ? 'ready' : 'idle'
   },
   { flush: 'sync' },
 )
 const show_feedback_modal = ref(false)
 const show_barrier_lexikon_modal = ref(false)
 const strategy = ref('default')
-const all_barriers = ref<BarrierDefinition[]>([])
-const barriers = ref<Barrier[]>([])
+const all_barriers = ref<BarrierType[]>([])
 const all_parlance_words = ref<ParlanceWord[]>([])
-const parlance_words = ref<ParlanceMatch[]>([])
+
+const sourceEditor = useTemplateRef<InstanceType<typeof RichTextarea>>('sourceEditor')
+const analysis = shallowRef<AnalysisLayout | null>(null)
+const analysisStatus = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+/** Sentences of the analysis that the user has not changed since. */
+const analysedSentences = shallowRef<ReadonlySet<number>>(new Set())
+const parlanceTokens = shallowRef<ReadonlySet<TokenRef>>(new Set())
+const {
+  hovered: hoveredBarriers,
+  pinned: pinnedBarriers,
+  activeOccurrences,
+  hoverOccurrences,
+  pinOccurrences,
+} = useBarrierExploration(analysis)
+
+function pinFromList(focus: BarrierFocus | null) {
+  pinnedBarriers.value = focus
+  if (focus?.kind === 'occurrences') sourceEditor.value?.revealOccurrence(focus.ids[0]!)
+}
+
+function toggleParlance(token: TokenRef) {
+  const next = new Set(parlanceTokens.value)
+  if (!next.delete(token)) next.add(token)
+  parlanceTokens.value = next
+}
 const parlance_treshold = ref(parseInt(localStorage.getItem('parlance_treshold') ?? '') || 270)
 localStorage.setItem('parlance_treshold', String(parlance_treshold.value))
 watch(parlance_treshold, (val) => {
@@ -123,11 +150,13 @@ function store_feedback(feedbackData: Feedback) {
     feedback: {
       ...feedbackData,
       mode: translation_mode.value ? 'translation' : 'barrier_analysis',
+      // TODO: Feedback is deprecated and will be removed with the next release, so it
+      // keeps identifying barriers by title instead of adopting the barrier types.
       barriers: translation_mode.value
         ? []
-        : barriers.value
-            .map((barrier) => barrier.title)
-            .filter((title): title is string => !!title),
+        : (analysis.value?.occurrences ?? [])
+            .filter((occurrence) => analysedSentences.value.has(occurrence.sentence))
+            .map((occurrence) => occurrence.type.title),
     },
   })
 }
@@ -136,8 +165,9 @@ function reset_values() {
   src_text.value = ''
   src_text_cached.value = ''
   target_text.value = ''
-  parlance_words.value = []
-  barriers.value = []
+  analysis.value = null
+  analysisStatus.value = 'idle'
+  parlanceTokens.value = new Set()
 }
 
 async function translate() {
@@ -152,8 +182,10 @@ async function translate() {
     const result = await translateText({
       text: input,
       strategy: strategy.value,
-      barriers: barriers.value,
-      parlance_words: parlance_words.value.map((word) => word.token),
+      barriers: analysis.value ? translationBarriers(analysis.value, analysedSentences.value) : [],
+      parlance_words: analysis.value
+        ? translationParlance(analysis.value, analysedSentences.value, parlanceTokens.value)
+        : [],
     })
     if (request !== translationRequest) return
     target_text.value = `${result.title}\n\n${result.optimized}`
@@ -206,13 +238,17 @@ async function analyzeSource() {
   operatorAnalysis.value = undefined
   operatorStatus.value = 'loading'
   void analyzeSourceOperators(input, request)
+  analysisStatus.value = 'loading'
   try {
     const answer = await analyzeText(input, all_parlance_words.value)
     if (request !== analysisRequest) return
-    barriers.value = answer.barriers ?? []
-    parlance_words.value = answer.parlance ?? []
+    const layout = layoutAnalysis(answer)
+    analysis.value = layout
+    parlanceTokens.value = new Set(layout.parlance)
+    analysisStatus.value = 'ready'
   } catch (error) {
     console.error('API Fehler:', error)
+    if (request === analysisRequest) analysisStatus.value = 'error'
   }
 }
 
@@ -299,15 +335,21 @@ function on_copy() {
     </div>
     <div class="textarea-container source-editor">
       <RichTextarea
+        ref="sourceEditor"
         class="textarea"
         v-model="src_text"
         :highlight-mode="
           translation_mode ? 'all' : analysisTab === 'Barrieren' ? 'barriers' : 'operators'
         "
         :operators="sourceOperators"
-        v-model:barriers="barriers"
-        v-model:parlance_words="parlance_words"
+        :analysis="analysis"
+        :active-occurrences="activeOccurrences"
+        :parlance-tokens="parlanceTokens"
         placeholder="Prüfungsaufgabe hier eingeben oder einfügen"
+        @analysed-sentences="analysedSentences = $event"
+        @barrier-hover="hoverOccurrences"
+        @barrier-caret="pinOccurrences"
+        @toggle-parlance="toggleParlance"
       />
       <button
         v-if="src_text"
@@ -398,10 +440,21 @@ function on_copy() {
       v-show="!translation_mode"
       v-model:tab="analysisTab"
       class="textarea result-pane"
-      :barriers="barriers"
       :analysis="operatorAnalysis"
       :status="operatorStatus"
     >
+      <template #barriers>
+        <BarrierList
+          :analysis="analysis"
+          :status="analysisStatus"
+          :analysed-sentences="analysedSentences"
+          :active-occurrences="activeOccurrences"
+          :pinned="pinnedBarriers"
+          @hover="hoveredBarriers = $event"
+          @pin="pinFromList"
+          @reanalyze="analyzeSource"
+        />
+      </template>
       <div class="icons">
         <button
           class="icon-btn"
