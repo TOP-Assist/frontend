@@ -34,6 +34,15 @@ function projectText(doc: ProseMirrorNode) {
 
   doc.descendants((node, pos, parent, index) => {
     if (parent === doc && index > 0) append('\n\n')
+    else if (
+      index > 0 &&
+      parent &&
+      (parent.type.name === 'bulletList' ||
+        parent.type.name === 'orderedList' ||
+        parent.type.name === 'listItem')
+    ) {
+      append('\n')
+    }
     if (node.text) append(node.text, pos)
     if (node.type.name === 'hardBreak') append('\n')
     if (node.type.name === 'inlineMath') append(' ')

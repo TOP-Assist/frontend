@@ -40,6 +40,59 @@ SPDX-License-Identifier: AGPL-3.0-or-later
         >
           <u>U</u>
         </button>
+        <button
+          type="button"
+          class="toolbar-icon"
+          aria-label="Aufzählung"
+          title="Aufzählung"
+          :aria-pressed="editor.isActive('bulletList')"
+          @mousedown.prevent
+          @click="editor.chain().focus().toggleBulletList().run()"
+        >
+          <svg
+            aria-hidden="true"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="5" cy="5.5" r="1.5" fill="currentColor" stroke="none" />
+            <circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none" />
+            <circle cx="5" cy="18.5" r="1.5" fill="currentColor" stroke="none" />
+            <path d="M10 5.5h11 M10 12h11 M10 18.5h11" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="toolbar-icon"
+          aria-label="Nummerierte Liste"
+          title="Nummerierte Liste"
+          :aria-pressed="editor.isActive('orderedList')"
+          @mousedown.prevent
+          @click="editor.chain().focus().toggleOrderedList().run()"
+        >
+          <svg
+            aria-hidden="true"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M10 5.5h11 M10 12h11 M10 18.5h11" />
+            <path
+              stroke-width="1.4"
+              d="M4 4.5l1.2-1.2v4.4 M4 7.7h2.4 M3.8 10.8c0-1 2.6-1 2.6.1 0 1-2.6 2.2-2.6 3.3h2.8 M3.8 17c0-.8 2.6-.8 2.6.3 0 .7-.8 1.1-1.6 1.1 1 0 1.7.5 1.7 1.3 0 1.1-2.7 1.1-2.7.2"
+            />
+          </svg>
+        </button>
         <button type="button" @mousedown.prevent @click="openFormulaFromSelection">LaTeX</button>
         <button type="button" disabled>Tabelle</button>
         <button type="button" disabled>Bild</button>
@@ -139,8 +192,6 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
-import { BlockMath, InlineMath } from '@tiptap/extension-mathematics'
-import { Markdown } from '@tiptap/markdown'
 import { Extension } from '@tiptap/core'
 import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
@@ -150,6 +201,12 @@ import 'katex/dist/katex.min.css'
 import type { Barrier, ParlanceMatch } from '@/api'
 import { analysisSpan, documentRange, editorText, remapSpans, remapSourceSpans } from './editorText'
 import { DelimitedMath } from './delimitedMath'
+import {
+  createMarkdownMarked,
+  EditorMarkdown,
+  MarkdownBlockMath,
+  MarkdownInlineMath,
+} from './mathMarkdown'
 
 import { operatorMatchLabels, type OperatorHighlight } from '@/operatorHighlights'
 
@@ -279,6 +336,7 @@ const annotations = Extension.create({
 })
 
 let lastValue = props.modelValue
+let replacingContent = false
 
 const editor = useEditor({
   content: props.readonly ? textToHtml(lastValue) : lastValue,
@@ -296,9 +354,9 @@ const editor = useEditor({
       codeBlock: false,
       blockquote: false,
       horizontalRule: false,
-      bulletList: false,
-      orderedList: false,
-      listItem: false,
+      bulletList: props.readonly ? false : {},
+      orderedList: props.readonly ? false : {},
+      listItem: props.readonly ? false : {},
     }),
     Placeholder.configure({
       placeholder: props.placeholder,
@@ -307,16 +365,20 @@ const editor = useEditor({
     }),
     ...(!props.readonly
       ? [
-          Markdown,
-          InlineMath.extend({ addInputRules: () => [] }).configure({
+          EditorMarkdown.configure({
+            marked: createMarkdownMarked(),
+          }),
+          MarkdownInlineMath.configure({
             onClick: editFormula,
             katexOptions,
           }),
-          BlockMath.configure({
+          MarkdownBlockMath.configure({
             onClick: editFormula,
             katexOptions: { ...katexOptions, displayMode: true },
           }),
-          DelimitedMath,
+          DelimitedMath.configure({
+            shouldSkip: () => replacingContent,
+          }),
           annotations,
         ]
       : []),
@@ -347,10 +409,15 @@ function replaceContent(value: string) {
   const instance = editor.value
   if (!instance || value === lastValue) return
   lastValue = value
-  instance.commands.setContent(props.readonly ? textToHtml(value) : value, {
-    contentType: props.readonly ? 'html' : 'markdown',
-    emitUpdate: false,
-  })
+  replacingContent = true
+  try {
+    instance.commands.setContent(props.readonly ? textToHtml(value) : value, {
+      contentType: props.readonly ? 'html' : 'markdown',
+      emitUpdate: false,
+    })
+  } finally {
+    replacingContent = false
+  }
   closeContextMenu()
   if (!props.readonly) emit('update:analysisText', editorText(instance.state.doc).text)
 }
@@ -415,7 +482,7 @@ function openFormulaFromSelection() {
   const { from, to, $from, $to } = selection
   const canInsertInline =
     selection instanceof TextSelection && $from.sameParent($to) && $from.parent.isTextblock
-  const blockPos = $from.depth ? $from.after(1) : from
+  const blockPos = $from.depth ? $from.after($from.depth) : from
   showFormulaDialog(
     { kind: 'insert', doc, from, to, blockPos, canInsertInline },
     canInsertInline ? 'inlineMath' : 'blockMath',
@@ -595,6 +662,11 @@ function closeContextMenu() {
   padding: 0;
 }
 
+.toolbar-icon {
+  display: inline-grid;
+  place-items: center;
+}
+
 .editor-mode {
   order: -1;
   display: grid;
@@ -686,6 +758,12 @@ function closeContextMenu() {
   overflow-x: auto;
 }
 
+:deep(.inline-math-error),
+:deep(.block-math-error) {
+  font-family: monospace;
+  color: #a32222;
+}
+
 .editor.readonly {
   cursor: default;
 }
@@ -694,6 +772,16 @@ function closeContextMenu() {
   outline: none;
   white-space: pre-wrap;
   min-height: 100%;
+}
+
+:deep(.ProseMirror ul),
+:deep(.ProseMirror ol) {
+  padding-left: 1.5rem;
+  margin: 0.4rem 0;
+}
+
+:deep(.ProseMirror li > p) {
+  margin: 0.15rem 0;
 }
 
 :deep(.ProseMirror p.is-editor-empty:first-child::before) {
