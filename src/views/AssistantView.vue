@@ -493,7 +493,7 @@ function on_copy() {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-template-areas:
-    'domain domain'
+    'domain .'
     'source result'
     'actions .';
   column-gap: 20px;
@@ -533,21 +533,19 @@ function on_copy() {
 }
 .domain-selector-container {
   display: flex;
+  flex-wrap: wrap-reverse;
+  justify-content: space-between;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.3rem 0.5rem;
   box-sizing: border-box;
-  width: max-content;
-  min-width: calc((100% - 20px) / 2);
-  max-width: 100%;
-  overflow-x: auto;
-  padding: 3px;
+  width: 100%;
+  padding: 3px 0;
   margin-bottom: 5px;
 }
 
-@media (max-width: 768px) {
-  .domain-selector-container {
-    width: 100%;
-  }
+#formatting-tools {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .domain-select {

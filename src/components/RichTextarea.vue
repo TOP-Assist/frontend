@@ -11,7 +11,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
       <div class="toolbar">
         <fieldset class="formatting" :disabled="sourceMode" aria-label="Textformatierung">
           <select aria-label="Absatzformat" :value="headingLevel" @change="setHeading">
-            <option value="0">Normaler Text</option>
+            <option value="0">Normal</option>
             <option v-for="level in headingLevels" :key="level" :value="level">H{{ level }}</option>
           </select>
           <button
@@ -646,13 +646,16 @@ function closeContextMenu() {
 
 .toolbar {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 0.3rem;
+  min-width: 0;
 }
 
 .formatting {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.3rem;
+  min-width: 0;
   border: 0;
   margin: 0;
   padding: 0;

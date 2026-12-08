@@ -37,8 +37,8 @@ onMounted(load)
 
 <style scoped>
 .domain-select {
-  flex: 0 0 auto;
-  max-width: 12rem;
-  margin-inline-start: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(12rem, 100%);
 }
 </style>
