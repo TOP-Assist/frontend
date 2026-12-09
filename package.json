@@ -25,6 +25,7 @@
     "@tiptap/pm": "^3.32.1",
     "@tiptap/starter-kit": "^3.32.1",
     "@tiptap/vue-3": "^3.32.1",
+    "dompurify": "^3.5.1",
     "katex": "^0.18.10",
     "marked": "^17.0.6",
     "vue": "^3.5.44",
