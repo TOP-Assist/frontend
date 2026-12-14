@@ -4,7 +4,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, expect, it } from 'vitest'
-import { getSchema } from '@tiptap/core'
+import { getSchema, type JSONContent } from '@tiptap/core'
+import { InlineMath } from '@tiptap/extension-mathematics'
 import { Node } from '@tiptap/pm/model'
 import { EditorState } from '@tiptap/pm/state'
 import type { DecorationSet } from '@tiptap/pm/view'
@@ -12,14 +13,23 @@ import StarterKit from '@tiptap/starter-kit'
 import {
   analysisOffsetAt,
   createAnalysisPlugin,
+  relocateAnalysisTransaction,
   showAnalysisTransaction,
   type AnalysisHighlightOptions,
 } from './editorExtension'
 import { layoutAnalysis, type AnalysisLayout } from './layout'
-import { docTextBetween, offsetToPos, textToDoc } from './positions'
-import { LONG, NUMERAL, PASSIVE, result, sentence } from './testing'
+import {
+  docTextBetween,
+  LONG,
+  NUMERAL,
+  offsetToPos,
+  PASSIVE,
+  result,
+  sentence,
+  textToDoc,
+} from './testing'
 
-const schema = getSchema([StarterKit])
+const schema = getSchema([StarterKit, InlineMath])
 
 const layout = layoutAnalysis(
   result(
@@ -29,7 +39,7 @@ const layout = layoutAnalysis(
 )
 
 function setup(
-  text: string,
+  content: string | JSONContent,
   analysis: AnalysisLayout | null,
   overrides: Partial<AnalysisHighlightOptions> = {},
 ) {
@@ -43,7 +53,8 @@ function setup(
     onCaretOccurrencesChange: () => {},
     ...overrides,
   })
-  let state = EditorState.create({ doc: Node.fromJSON(schema, textToDoc(text)), plugins: [plugin] })
+  const doc = Node.fromJSON(schema, typeof content === 'string' ? textToDoc(content) : content)
+  let state = EditorState.create({ doc, plugins: [plugin] })
   state = state.apply(showAnalysisTransaction(state, analysis))
 
   const shown = (kind: string, current = state) => {
@@ -158,9 +169,126 @@ describe('analysis highlighting', () => {
 
     const edited = edit(offsetToPos(layout.text.indexOf('unten')), 'ganz ')
 
-    expect(analysisOffsetAt(state, layout, before)).toBe(layout.text.indexOf('genug'))
-    expect(analysisOffsetAt(edited, layout, before + 'ganz '.length)).toBe(
-      layout.text.indexOf('genug'),
+    expect(analysisOffsetAt(state, before)).toBe(layout.text.indexOf('genug'))
+    expect(analysisOffsetAt(edited, before + 'ganz '.length)).toBe(layout.text.indexOf('genug'))
+  })
+})
+
+const paragraph = (...content: JSONContent[]): JSONContent => ({ type: 'paragraph', content })
+const text = (value: string): JSONContent => ({ type: 'text', text: value })
+
+describe('analysis highlighting in structured documents', () => {
+  // A heading the analysis merged into the following sentence, a list and a formula.
+  const structured: JSONContent = {
+    type: 'doc',
+    content: [
+      { type: 'heading', attrs: { level: 2 }, content: [text('Aufgabe 1')] },
+      {
+        type: 'bulletList',
+        content: [
+          { type: 'listItem', content: [paragraph(text('Ich werde gerufen.'))] },
+          { type: 'listItem', content: [paragraph(text('Drei sind genug.'))] },
+        ],
+      },
+      paragraph(
+        text('Berechne '),
+        { type: 'inlineMath', attrs: { latex: 'x^2' } },
+        text(' werde jetzt.'),
+      ),
+    ],
+  }
+  const analysed = layoutAnalysis(
+    result(
+      sentence('Aufgabe 1\n\nIch werde gerufen.\n', [
+        { type: PASSIVE.id, tokens: [4, 5] },
+        { type: LONG.id, tokens: [0, 1, 3, 4, 5, 6] },
+      ]),
+      sentence('Drei sind genug.\n\n', [{ type: NUMERAL.id, tokens: [0] }], [2]),
+      sentence('Berechne   werde jetzt.', [{ type: PASSIVE.id, tokens: [2] }]),
+    ),
+  )
+
+  it('analyses the text the editor projects', () => {
+    expect(analysed.text).toBe(
+      'Aufgabe 1\n\nIch werde gerufen.\nDrei sind genug.\n\nBerechne   werde jetzt.',
     )
+  })
+
+  it('places results across block boundaries and after formulas', () => {
+    const { shown } = setup(structured, analysed)
+
+    expect(shown('barrier')).toEqual(['werde gerufen', 'Drei', 'werde'])
+    expect(shown('parlance')).toEqual(['genug'])
+    expect(shown('sentence-marker')).toEqual([''])
+    expect(shown('unanalysed')).toEqual([])
+  })
+
+  it('keeps later results in place when an earlier list item is edited', () => {
+    const { state, shown, edit } = setup(structured, analysed)
+    let gerufen = -1
+    state.doc.descendants((node, pos) => {
+      if (node.text?.includes('gerufen')) gerufen = pos + node.text.indexOf('gerufen')
+    })
+
+    const edited = edit(gerufen, 'laut ')
+
+    expect(shown('barrier', edited)).toEqual(['Drei', 'werde'])
+    expect(shown('parlance', edited)).toEqual(['genug'])
+    expect(shown('unanalysed', edited)).toEqual(['Aufgabe 1', 'Ich werde laut gerufen.'])
+  })
+
+  it('locates positions after a formula in the analysed text', () => {
+    const { state } = setup(structured, analysed)
+    let jetzt = -1
+    state.doc.descendants((node, pos) => {
+      if (node.text?.includes('jetzt')) jetzt = pos + node.text.indexOf('jetzt')
+    })
+
+    expect(analysisOffsetAt(state, jetzt)).toBe(analysed.text.indexOf('jetzt'))
+  })
+
+  it('counts string units like the layout does', () => {
+    const emoji = layoutAnalysis(
+      result(sentence('Mit 😀 werde gerufen.', [{ type: PASSIVE.id, tokens: [2, 3] }])),
+    )
+    const { shown } = setup(emoji.text, emoji)
+
+    expect(shown('barrier')).toEqual(['werde gerufen'])
+  })
+})
+
+describe('relocating an analysis after the document was replaced', () => {
+  function replace(content: string) {
+    const { state, shown } = setup(layout.text, layout)
+    const replacement = Node.fromJSON(schema, textToDoc(content))
+    const replaced = state.apply(state.tr.replaceWith(0, state.doc.content.size, replacement))
+    return {
+      replaced,
+      relocated: replaced.apply(relocateAnalysisTransaction(replaced, state, layout)),
+      shown,
+    }
+  }
+
+  it('keeps sentences in the unchanged end of the text', () => {
+    const { replaced, relocated, shown } = replace(layout.text.replace('unten', 'ganz unten'))
+
+    expect(shown('barrier', replaced)).toEqual([])
+    expect(shown('barrier', relocated)).toEqual(['Drei'])
+    expect(shown('parlance', relocated)).toEqual(['genug'])
+    expect(shown('unanalysed', relocated)).toEqual(['Ich werde zum Essen nach ganz unten gerufen.'])
+  })
+
+  it('keeps sentences in the unchanged beginning of the text', () => {
+    const { relocated, shown } = replace(layout.text.replace('genug', 'mehr als genug'))
+
+    expect(shown('barrier', relocated)).toEqual(['werde', 'gerufen'])
+    expect(shown('unanalysed', relocated)).toEqual(['Drei sind mehr als genug.'])
+  })
+
+  it('counts a change directly after a sentence as editing it', () => {
+    const { relocated, shown } = replace(layout.text + ' Neu.')
+
+    expect(shown('barrier', relocated)).toEqual(['werde', 'gerufen'])
+    expect(shown('unanalysed', relocated)).toEqual(['Drei sind genug. Neu.'])
   })
 })

@@ -13,7 +13,7 @@ import { type EditorState, Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { AnalysisLayout, Occurrence, TokenRef } from './layout'
-import { docTextBetween, offsetToPos } from './positions'
+import { docText } from './positions'
 import { mapTrackedRanges, type TrackedRange } from './tracking'
 
 export interface AnalysisHighlightOptions {
@@ -28,44 +28,146 @@ export interface AnalysisHighlightOptions {
   onCaretOccurrencesChange: (occurrences: string[]) => void
 }
 
-/** `null` while no analysis is shown, otherwise the ranges of still-analysed sentences. */
-const analysisKey = new PluginKey<readonly TrackedRange[] | null>('analysis')
+/**
+ * Where the content of an analysed sentence is in the document, relative to the `from`
+ * of its tracked range. A sentence can span blocks, so its text is not contiguous in the
+ * document; but no edit has touched it while it is tracked, so its inner layout is fixed.
+ */
+interface Placement {
+  /** The offset of the sentence content in the analysed text. */
+  start: number
+  /** Per string unit of the content: its position minus `from`, if it has a position. */
+  positions: readonly (number | undefined)[]
+}
+
+interface ShownAnalysis {
+  /** The ranges of the sentences that still match the analysis. */
+  ranges: readonly TrackedRange[]
+  placements: ReadonlyMap<number, Placement>
+}
+
+/** `null` while no analysis is shown. */
+const analysisKey = new PluginKey<ShownAnalysis | null>('analysis')
 
 /** Show `layout` in the editor; sentences whose text no longer matches count as changed. */
 export function showAnalysis(view: EditorView, layout: AnalysisLayout | null) {
   view.dispatch(showAnalysisTransaction(view.state, layout))
 }
 
-/** The transaction that makes the editor show `layout` (or no analysis for `null`). */
-export function showAnalysisTransaction(state: EditorState, layout: AnalysisLayout | null) {
-  const { doc } = state
-  const ranges = layout
-    ? layout.sentences.flatMap((sentence, index) => {
-        if (!sentence.content) return []
-        const from = offsetToPos(sentence.content.start)
-        const to = offsetToPos(sentence.content.end)
-        const expected = layout.text.slice(sentence.content.start, sentence.content.end)
-        if (to > doc.content.size || docTextBetween(doc, from, to) !== expected) return []
-        return [{ sentence: index, from, to }]
+/**
+ * The transaction that makes the editor show `layout` (or no analysis for `null`).
+ *
+ * Each sentence is looked up at the offset `located` gives for it, by default where it
+ * was in the analysed text; sentences missing from `located` count as changed.
+ */
+export function showAnalysisTransaction(
+  state: EditorState,
+  layout: AnalysisLayout | null,
+  located?: ReadonlyMap<number, number>,
+) {
+  let shown: ShownAnalysis | null = null
+  if (layout) {
+    const { text, positions } = docText(state.doc)
+    const ranges: TrackedRange[] = []
+    const placements = new Map<number, Placement>()
+    layout.sentences.forEach((sentence, index) => {
+      if (!sentence.content) return
+      const start = located ? located.get(index) : sentence.content.start
+      if (start === undefined) return
+      const end = start + sentence.content.end - sentence.content.start
+      const expected = layout.text.slice(sentence.content.start, sentence.content.end)
+      if (text.slice(start, end) !== expected) return
+
+      const units = positions.slice(start, end)
+      const bounds = positionBounds(units)
+      if (!bounds) return
+      const first = bounds.from
+      ranges.push({ sentence: index, from: first, to: bounds.to })
+      placements.set(index, {
+        start: sentence.content.start,
+        positions: units.map((pos) => (pos === undefined ? undefined : pos - first)),
       })
-    : null
-  return state.tr.setMeta(analysisKey, ranges)
+    })
+    shown = { ranges, placements }
+  }
+  return state.tr.setMeta(analysisKey, shown)
+}
+
+/**
+ * The transaction that keeps showing `layout` after the whole document was replaced, as
+ * editing its Markdown source does: sentences within the unchanged beginning and end of
+ * the text stay analysed. `previous` is the state before the replacement.
+ */
+export function relocateAnalysisTransaction(
+  state: EditorState,
+  previous: EditorState,
+  layout: AnalysisLayout | null,
+) {
+  const shown = analysisKey.getState(previous)
+  if (!layout || !shown) return showAnalysisTransaction(state, layout)
+
+  const before = docText(previous.doc)
+  const after = docText(state.doc).text
+  const shared = Math.min(before.text.length, after.length)
+  let prefix = 0
+  while (prefix < shared && before.text[prefix] === after[prefix]) prefix++
+  let suffix = 0
+  while (
+    suffix < shared - prefix &&
+    before.text[before.text.length - 1 - suffix] === after[after.length - 1 - suffix]
+  ) {
+    suffix++
+  }
+
+  const offsets = new Map(before.positions.map((pos, offset) => [pos, offset]))
+  const located = new Map<number, number>()
+  for (const range of shown.ranges) {
+    const placement = shown.placements.get(range.sentence)!
+    const start = offsets.get(range.from)! - placement.positions.indexOf(0)
+    const end = start + placement.positions.length
+    // Like in the editor, a change directly at a sentence's start or end touches it.
+    if (end < prefix) located.set(range.sentence, start)
+    else if (start > before.text.length - suffix)
+      located.set(range.sentence, start + after.length - before.text.length)
+  }
+  return showAnalysisTransaction(state, layout, located)
+}
+
+/** The document range of the analysed text [start, end) within a tracked sentence. */
+function rangeIn(range: TrackedRange, placement: Placement, start: number, end: number) {
+  const bounds = positionBounds(
+    placement.positions.slice(start - placement.start, end - placement.start),
+  )
+  return bounds && { from: range.from + bounds.from, to: range.from + bounds.to }
+}
+
+/** The range from the first to after the last of some positions, skipping missing ones. */
+function positionBounds(positions: readonly (number | undefined)[]) {
+  const defined = positions.filter((pos) => pos !== undefined)
+  if (!defined.length) return null
+  return { from: defined[0]!, to: defined[defined.length - 1]! + 1 }
+}
+
+/** The offset in the analysed text at a document position within a tracked sentence. */
+function offsetIn(range: TrackedRange, placement: Placement, pos: number): number | null {
+  const relative = pos - range.from
+  const at = placement.positions.indexOf(relative)
+  if (at >= 0) return placement.start + at
+  // The position after the sentence's last character.
+  const before = placement.positions.lastIndexOf(relative - 1)
+  return before >= 0 ? placement.start + before + 1 : null
+}
+
+/** The tracked sentence around a document position, with its placement. */
+function sentenceAt(shown: ShownAnalysis | null | undefined, pos: number, includeEnd: boolean) {
+  const range = shown?.ranges.find((r) => r.from <= pos && (includeEnd ? pos <= r.to : pos < r.to))
+  return range && { range, placement: shown!.placements.get(range.sentence)! }
 }
 
 /** The offset in the analysed text at a document position within an analysed sentence. */
-export function analysisOffsetAt(
-  state: EditorState,
-  layout: AnalysisLayout,
-  pos: number,
-): number | null {
-  const range = analysisKey.getState(state)?.find((r) => r.from <= pos && pos < r.to)
-  if (!range) return null
-  return pos - shiftOf(range, layout) - offsetToPos(0)
-}
-
-/** How far a sentence has moved in the document since the analysis. */
-function shiftOf(range: TrackedRange, layout: AnalysisLayout): number {
-  return range.from - offsetToPos(layout.sentences[range.sentence]!.content!.start)
+export function analysisOffsetAt(state: EditorState, pos: number): number | null {
+  const found = sentenceAt(analysisKey.getState(state), pos, false)
+  return found ? offsetIn(found.range, found.placement, pos) : null
 }
 
 export function createAnalysisHighlight(options: AnalysisHighlightOptions) {
@@ -77,15 +179,18 @@ export function createAnalysisHighlight(options: AnalysisHighlightOptions) {
 
 /** The ProseMirror plugin behind `createAnalysisHighlight`. */
 export function createAnalysisPlugin(options: AnalysisHighlightOptions) {
-  return new Plugin<readonly TrackedRange[] | null>({
+  return new Plugin<ShownAnalysis | null>({
     key: analysisKey,
     state: {
       init: () => null,
-      apply(tr, ranges) {
-        const shown = tr.getMeta(analysisKey) as readonly TrackedRange[] | null | undefined
-        if (shown !== undefined) return shown
-        if (ranges && tr.docChanged) return mapTrackedRanges(ranges, tr.mapping)
-        return ranges
+      apply(tr, shown) {
+        const meta = tr.getMeta(analysisKey) as ShownAnalysis | null | undefined
+        if (meta !== undefined) return meta
+        if (shown && tr.docChanged) {
+          const ranges = mapTrackedRanges(shown.ranges, tr.mapping)
+          return ranges === shown.ranges ? shown : { ...shown, ranges }
+        }
+        return shown
       },
     },
     props: {
@@ -99,8 +204,8 @@ export function createAnalysisPlugin(options: AnalysisHighlightOptions) {
       let analysed: string | undefined
       return {
         update(view, previous) {
-          const ranges = analysisKey.getState(view.state)
-          const sentences = (ranges ?? []).map((r) => r.sentence)
+          const ranges = analysisKey.getState(view.state)?.ranges ?? []
+          const sentences = ranges.map((r) => r.sentence)
           if (sentences.join() !== analysed) {
             analysed = sentences.join()
             options.onAnalysedSentencesChange(new Set(sentences))
@@ -121,41 +226,40 @@ export function createAnalysisPlugin(options: AnalysisHighlightOptions) {
 /** Token-scoped occurrences underlined at a document position (end inclusive). */
 function occurrencesAt(state: EditorState, options: AnalysisHighlightOptions, pos: number) {
   const layout = options.getLayout()
-  const ranges = analysisKey.getState(state)
-  if (!layout || !ranges) return []
-  const range = ranges.find((r) => r.from <= pos && pos <= r.to)
-  if (!range) return []
-  const offset = pos - shiftOf(range, layout) - offsetToPos(0)
+  const found = sentenceAt(analysisKey.getState(state), pos, true)
+  if (!layout || !found) return []
+  const offset = offsetIn(found.range, found.placement, pos)
+  if (offset === null) return []
   return layout.segments
-    .filter((s) => s.sentence === range.sentence && s.start <= offset && offset <= s.end)
+    .filter((s) => s.sentence === found.range.sentence && s.start <= offset && offset <= s.end)
     .flatMap((s) => s.occurrences)
     .filter((id, index, ids) => ids.indexOf(id) === index)
 }
 
 function decorate(state: EditorState, options: AnalysisHighlightOptions): DecorationSet | null {
   const layout = options.getLayout()
-  const ranges = analysisKey.getState(state)
+  const shown = analysisKey.getState(state)
   const showBarriers = options.showBarriers()
   const showParlance = options.showParlance()
-  if (!layout || !ranges || (!showBarriers && !showParlance)) return null
+  if (!layout || !shown || (!showBarriers && !showParlance)) return null
 
-  const bySentence = new Map(ranges.map((range) => [range.sentence, range]))
-  const shift = (sentence: number) => {
+  const bySentence = new Map(shown.ranges.map((range) => [range.sentence, range]))
+  const locate = (sentence: number, start: number, end: number) => {
     const range = bySentence.get(sentence)
-    return range ? shiftOf(range, layout) : undefined
+    return range ? rangeIn(range, shown.placements.get(sentence)!, start, end) : null
   }
   const active = options.getActiveOccurrences()
   const decorations: Decoration[] = []
 
   if (showBarriers) {
     for (const segment of layout.segments) {
-      const by = shift(segment.sentence)
-      if (by === undefined) continue
+      const located = locate(segment.sentence, segment.start, segment.end)
+      if (!located) continue
       const isActive = segment.occurrences.some((id) => active.has(id))
       decorations.push(
         Decoration.inline(
-          offsetToPos(segment.start) + by,
-          offsetToPos(segment.end) + by,
+          located.from,
+          located.to,
           {
             class: isActive ? 'barrier is-active' : 'barrier',
             'data-occurrences': segment.occurrences.join(' '),
@@ -204,13 +308,13 @@ function decorate(state: EditorState, options: AnalysisHighlightOptions): Decora
   if (showParlance) {
     for (const ref of options.getParlanceTokens()) {
       const [sentence, index] = ref.split(':').map(Number) as [number, number]
-      const by = shift(sentence)
       const token = layout.sentences[sentence]?.tokens[index]
-      if (by === undefined || !token) continue
+      const located = token && locate(sentence, token.start, token.end)
+      if (!located) continue
       decorations.push(
         Decoration.inline(
-          offsetToPos(token.start) + by,
-          offsetToPos(token.end) + by,
+          located.from,
+          located.to,
           { class: 'parlance-word' },
           { kind: 'parlance', token: ref },
         ),
@@ -218,7 +322,7 @@ function decorate(state: EditorState, options: AnalysisHighlightOptions): Decora
     }
   }
 
-  decorations.push(...unanalysedDecorations(state.doc, ranges))
+  decorations.push(...unanalysedDecorations(state.doc, shown.ranges))
   return DecorationSet.create(state.doc, decorations)
 }
 

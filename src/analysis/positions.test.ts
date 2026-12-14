@@ -5,11 +5,13 @@
 
 import { describe, expect, it } from 'vitest'
 import { getSchema } from '@tiptap/core'
+import { InlineMath } from '@tiptap/extension-mathematics'
 import { Node } from '@tiptap/pm/model'
 import StarterKit from '@tiptap/starter-kit'
-import { docTextBetween, offsetToPos, textToDoc } from './positions'
+import { docText } from './positions'
+import { docTextBetween, offsetToPos, textToDoc } from './testing'
 
-const schema = getSchema([StarterKit])
+const schema = getSchema([StarterKit, InlineMath])
 const build = (text: string) => Node.fromJSON(schema, textToDoc(text))
 
 const samples = [
@@ -23,39 +25,62 @@ const samples = [
   '',
 ]
 
-describe('textToDoc', () => {
-  it.each(samples)('round-trips %j', (text) => {
-    const doc = build(text)
-
-    expect(docTextBetween(doc, 0, doc.content.size)).toBe(text)
+/** Every string unit with a position is that unit of the document. */
+function expectConsistent(doc: Node) {
+  const { text, positions } = docText(doc)
+  expect(positions).toHaveLength(text.length)
+  positions.forEach((pos, offset) => {
+    if (pos !== undefined) expect(doc.textBetween(pos, pos + 1)).toBe(text[offset])
   })
-})
-
-/** Offsets between the two newlines of a paragraph break have no position of their own. */
-function insideParagraphBreaks(text: string): Set<number> {
-  const inside = new Set<number>()
-  let offset = 0
-  for (const paragraph of text.split('\n\n').slice(0, -1)) {
-    offset += paragraph.length
-    inside.add(offset + 1)
-    offset += 2
-  }
-  return inside
 }
 
-describe('offsetToPos', () => {
-  it.each(samples.filter(Boolean))('maps every text offset into %j', (text) => {
+describe('docText', () => {
+  it.each(samples)('reproduces the text of plain paragraphs %j', (text) => {
     const doc = build(text)
-    const excluded = insideParagraphBreaks(text)
 
-    for (let start = 0; start < text.length; start++) {
-      if (excluded.has(start)) continue
-      for (let end = start + 1; end <= text.length; end++) {
-        if (excluded.has(end)) continue
-        expect(docTextBetween(doc, offsetToPos(start), offsetToPos(end))).toBe(
-          text.slice(start, end),
-        )
-      }
-    }
+    expect(docText(doc).text).toBe(text)
+    expectConsistent(doc)
+  })
+
+  it.each(samples)('places the text of plain paragraphs like textToDoc does: %j', (text) => {
+    const { positions } = docText(build(text))
+
+    positions.forEach((pos, offset) => {
+      if (pos !== undefined) expect(pos).toBe(offsetToPos(offset))
+    })
+  })
+
+  it('locates text in headings, lists and around formulas', () => {
+    const doc = Node.fromJSON(schema, {
+      type: 'doc',
+      content: [
+        { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Titel' }] },
+        {
+          type: 'bulletList',
+          content: ['Eins', 'Zwei'].map((text) => ({
+            type: 'listItem',
+            content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+          })),
+        },
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Mit ' },
+            { type: 'inlineMath', attrs: { latex: 'x^2' } },
+            { type: 'text', text: ' 😀 Formel.' },
+          ],
+        },
+      ],
+    })
+    const { text, positions } = docText(doc)
+
+    expect(text).toBe('Titel\n\nEins\nZwei\n\nMit   😀 Formel.')
+    expectConsistent(doc)
+    const at = (word: string) => positions[text.indexOf(word)]!
+    expect(docTextBetween(doc, at('Zwei'), at('Zwei') + 4)).toBe('Zwei')
+    expect(docTextBetween(doc, at('Formel'), at('Formel') + 6)).toBe('Formel')
+    // Neither block boundaries nor formulas have a position of their own.
+    expect(positions[text.indexOf('\nZwei')]).toBeUndefined()
+    expect(positions[text.indexOf('  😀')]).toBeUndefined()
   })
 })

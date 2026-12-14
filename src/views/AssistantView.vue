@@ -28,17 +28,21 @@ import { layoutAnalysis, type AnalysisLayout, type TokenRef } from '@/analysis/l
 import { useBarrierExploration } from '@/analysis/useBarrierExploration'
 import BarrierList from '@/components/BarrierList.vue'
 import FeedbackModal from '@/components/FeedbackModal.vue'
+import OperatorInspector from '@/components/OperatorInspector.vue'
 import OperatorComparison from '@/components/OperatorComparison.vue'
 import RichTextarea from '@/components/RichTextarea.vue'
 import AnalysisResults from '@/components/AnalysisResults.vue'
+import TranslationResult from '@/components/TranslationResult.vue'
+import { translationDocument } from '@/components/translationMarkdown'
 import DomainSelector from '@/components/DomainSelector.vue'
 import QueueOverlay from '@/components/QueueOverlay.vue'
 
 const src_text = ref<string>('')
+const src_analysis_text = ref('')
 const src_text_cached = ref<string>('')
 const target_text = ref('')
 const translation_mode = ref(true)
-const selectedDomain = ref<string | null>(localStorage.getItem('selectedDomain') || null)
+const selectedDomain = ref<string | null>(localStorage.getItem('selectedDomain') || '')
 localStorage.setItem('selectedDomain', selectedDomain.value || '')
 
 watch(selectedDomain, (val) => {
@@ -73,10 +77,17 @@ const comparedOperators = computed(() => {
     ),
   }
 })
+const renderedTranslation = computed(() =>
+  translationDocument(target_text.value, comparedOperators.value?.output),
+)
 const sourceOperators = computed(() =>
   translation_mode.value && comparisonMeta.value
     ? comparedOperators.value?.input
-    : operatorAnalysis.value?.occurrences,
+    : operatorAnalysis.value?.occurrences?.map((occurrence, i) => ({
+        ...occurrence,
+        lemma:
+          operatorAnalysis.value?.operators_lemmatized?.[i] ?? operatorAnalysis.value?.operators[i],
+      })),
 )
 
 watch(
@@ -163,6 +174,7 @@ function store_feedback(feedbackData: Feedback) {
 
 function reset_values() {
   src_text.value = ''
+  src_analysis_text.value = ''
   src_text_cached.value = ''
   target_text.value = ''
   analysis.value = null
@@ -171,10 +183,10 @@ function reset_values() {
 }
 
 async function translate() {
-  if (!src_text.value.trim() || src_text.value === src_text_cached.value) {
+  const input = src_text.value
+  if (!input.trim() || input === src_text_cached.value) {
     return
   }
-  const input = src_text.value
   const request = ++translationRequest
   target_text.value = ''
   wait_res.value = true
@@ -192,7 +204,7 @@ async function translate() {
     strategy.value = result.strategy_used
 
     src_text_cached.value = input
-    void compareOperators(input, target_text.value, request)
+    void compareOperators(src_analysis_text.value, renderedTranslation.value.text, request)
   } catch {
     if (request !== translationRequest) return
     target_text.value = 'Ups! Etwas ist schiefgelaufen. Bitte versuchen Sie es später erneut.'
@@ -232,7 +244,7 @@ async function analyzeSourceOperators(input: string, request: number) {
 }
 
 async function analyzeSource() {
-  const input = src_text.value
+  const input = src_analysis_text.value
   if (!input.trim()) return
   const request = ++analysisRequest
   operatorAnalysis.value = undefined
@@ -329,8 +341,14 @@ function on_copy() {
 </script>
 
 <template>
-  <div class="assistant-workspace">
+  <OperatorInspector
+    class="assistant-workspace"
+    :input="sourceOperators"
+    :output="comparedOperators?.output"
+    :translation-mode="translation_mode"
+  >
     <div class="domain-selector-container">
+      <div id="formatting-tools"></div>
       <DomainSelector v-model="selectedDomain" />
     </div>
     <div class="textarea-container source-editor">
@@ -342,6 +360,7 @@ function on_copy() {
           translation_mode ? 'all' : analysisTab === 'Barrieren' ? 'barriers' : 'operators'
         "
         :operators="sourceOperators"
+        v-model:analysis-text="src_analysis_text"
         :analysis="analysis"
         :active-occurrences="activeOccurrences"
         :parlance-tokens="parlanceTokens"
@@ -366,14 +385,16 @@ function on_copy() {
     </div>
 
     <div class="btns-container">
-      <button class="optimieren-btn" @click="on_translate" :disabled="!src_text">Optimieren</button>
+      <button class="optimieren-btn" @click="on_translate" :disabled="!src_text.trim()">
+        Optimieren
+      </button>
       <button
         class="optimieren-btn barriere"
         @click="on_analyze"
         @mouseleave="tooltip_disabled = false"
         @focus="tooltip_disabled = false"
         @blur="tooltip_disabled = false"
-        :disabled="!src_text"
+        :disabled="!src_analysis_text.trim()"
       >
         Analysieren
         <span v-if="!tooltip_disabled" class="tooltip-text">
@@ -384,13 +405,7 @@ function on_copy() {
 
     <!-- Right side: Translated text and icons -->
     <div v-if="translation_mode" class="textarea-container result-pane">
-      <RichTextarea
-        class="textarea"
-        id="right-box"
-        readonly
-        v-model="target_text"
-        :operators="comparedOperators?.output"
-      />
+      <TranslationResult class="textarea" id="right-box" :html="renderedTranslation.html" />
       <div v-if="wait_res" class="skeleton">
         <div class="skeleton-text shimmer"></div>
         <div class="skeleton-text shimmer"></div>
@@ -405,7 +420,13 @@ function on_copy() {
           :close-on-backdrop="false"
         />
       </div>
-      <div class="icons">
+      <div v-if="target_text" class="icons result-footer">
+        <OperatorComparison
+          v-if="comparisonStatus"
+          :status="comparisonStatus"
+          :results="comparison"
+        />
+
         <button
           class="icon-btn"
           v-if="target_text"
@@ -431,11 +452,6 @@ function on_copy() {
         </button>
       </div>
     </div>
-    <OperatorComparison
-      v-if="translation_mode && comparisonStatus"
-      :status="comparisonStatus"
-      :results="comparison"
-    />
     <AnalysisResults
       v-show="!translation_mode"
       v-model:tab="analysisTab"
@@ -468,7 +484,7 @@ function on_copy() {
         </button>
       </div>
     </AnalysisResults>
-  </div>
+  </OperatorInspector>
 
   <transition name="fade">
     <div
@@ -532,7 +548,7 @@ function on_copy() {
   grid-template-areas:
     'domain .'
     'source result'
-    'actions comparison';
+    'actions .';
   column-gap: 20px;
   align-items: start;
   width: 100%;
@@ -549,62 +565,46 @@ function on_copy() {
 .btns-container {
   grid-area: actions;
 }
-.assistant-workspace > .comparison {
-  grid-area: comparison;
-}
 
 @media (max-width: 768px) {
   .assistant-workspace {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: 'domain' 'source' 'actions' 'result' 'comparison';
+    grid-template-areas: 'domain' 'source' 'actions' 'result';
   }
   .result-pane {
     margin-top: 20px;
   }
 }
+
 .textarea-container {
   position: relative;
   width: 100%;
 }
+
+.source-editor .textarea {
+  padding-right: max(4vh, calc(2vh + 22px));
+}
 .domain-selector-container {
   display: flex;
-  justify-content: flex-end;
-  margin-bottom: 8px;
-  width: 100%;
-}
-
-.domain-selector__trigger {
-  display: flex;
+  flex-wrap: wrap-reverse;
+  justify-content: space-between;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  background: #ffffff;
-  border: 1px solid #e0e0e0;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: all 0.2s ease;
+  gap: 0.3rem 0.5rem;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 3px 0;
+  margin-bottom: 5px;
 }
 
-.domain-selector__trigger:hover {
-  border-color: #b0b0b0;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
+#formatting-tools {
+  min-width: 0;
+  max-width: 100%;
 }
 
-.domain-selector__dropdown {
-  position: absolute;
-  top: 100%;
-  left: auto;
-  right: 0;
-  margin-top: 4px;
-  background: #ffffff;
-  border: 1px solid #e0e0e0;
-  border-radius: 6px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
-  z-index: 100;
-  max-height: 300px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
+.domain-select {
+  padding: 0.25rem;
+  font: inherit;
+  font-size: 0.875rem;
 }
 
 #delete-btn {
@@ -695,7 +695,26 @@ textarea:hover {
   transform: translateY(-1px);
 }
 
+.textarea-container.result-pane {
+  background: rgb(231, 228, 228);
+  border-radius: var(--panel-radius);
+  height: 350px;
+  display: flex;
+  flex-direction: column;
+}
+
+.result-footer.icons {
+  position: static;
+  align-items: center;
+  justify-content: flex-end;
+  border-top: 1px solid #d2d3cf;
+  padding: 0.5rem 1rem 0.65rem;
+  padding-inline-start: 1vh;
+}
+
 #right-box {
+  flex: 1;
+  min-height: 0;
   background-color: rgb(231, 228, 228);
   border: none;
 }

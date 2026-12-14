@@ -4,38 +4,40 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * Conversion between plain text and the editor document.
+ * Conversion between the analysed text and the editor document.
  *
- * The editor represents a paragraph break ("\n\n") as two adjacent paragraphs and a
- * single newline as a hard break. Both occupy as many document positions as the
- * characters they stand for, so a text offset maps to a document position by
- * skipping the opening of the first paragraph.
+ * The analysed text is the editor's text projection (see `editorText`). Besides the
+ * text itself it contains characters without a document position of their own: block
+ * boundaries, hard breaks and formulas. Offsets here count JavaScript string units,
+ * like the analysis layout, whereas `editorText` counts code points.
  */
 
-import type { JSONContent } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { editorText } from '@/components/editorText'
 
-/** Build editor content whose text is exactly `text`. */
-export function textToDoc(text: string): JSONContent {
-  return {
-    type: 'doc',
-    content: text.split('\n\n').map((paragraph) => {
-      const content: JSONContent[] = []
-      paragraph.split('\n').forEach((line, index) => {
-        if (index > 0) content.push({ type: 'hardBreak' })
-        if (line) content.push({ type: 'text', text: line })
-      })
-      return content.length ? { type: 'paragraph', content } : { type: 'paragraph' }
-    }),
+export interface DocText {
+  /** The analysable text of the document. */
+  text: string
+  /** The document position of each string unit of `text`; `undefined` if it has none. */
+  positions: readonly (number | undefined)[]
+}
+
+const docTexts = new WeakMap<ProseMirrorNode, DocText>()
+
+/** The analysable text of a document and where each of its string units is. */
+export function docText(doc: ProseMirrorNode): DocText {
+  let result = docTexts.get(doc)
+  if (!result) {
+    const projection = editorText(doc)
+    const positions: (number | undefined)[] = []
+    projection.characters.forEach((character, index) => {
+      const pos = projection.positions[index]
+      for (let unit = 0; unit < character.length; unit++) {
+        positions.push(pos === undefined ? undefined : pos + unit)
+      }
+    })
+    result = { text: projection.text, positions }
+    docTexts.set(doc, result)
   }
-}
-
-/** The document position of a text offset (both counted in UTF-16 code units). */
-export function offsetToPos(offset: number): number {
-  return offset + 1
-}
-
-/** The text between two document positions, with the same newlines as the editor's text. */
-export function docTextBetween(doc: ProseMirrorNode, from: number, to: number): string {
-  return doc.textBetween(from, to, '\n\n', '\n')
+  return result
 }
