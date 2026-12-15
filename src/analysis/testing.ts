@@ -7,20 +7,28 @@
 
 import type { JSONContent } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
-import type { AnalysisResult, BarrierOccurrence, BarrierType, Sentence } from '@/api'
+import type {
+  AnalysisResult,
+  BarrierOccurrence,
+  BarrierType,
+  OperatorDefinition,
+  OperatorOccurrence,
+  Sentence,
+} from '@/api'
 
 /** Tokenize like spaCy would for simple inputs: words, punctuation and whitespace runs. */
 export function sentence(
   text: string,
   barriers: BarrierOccurrence[] | null = [],
   parlance: number[] | null = null,
+  operators: OperatorOccurrence[] | null = null,
 ): Sentence {
   const tokens: Sentence['tokens'] = []
   for (const match of text.matchAll(/(\s+)|([^\s.,!?]+|[.,!?])( ?)/gu)) {
     if (match[1] !== undefined) tokens.push({ text: match[1], whitespace: '' })
     else tokens.push({ text: match[2]!, whitespace: match[3]! })
   }
-  return { tokens, barriers, parlance }
+  return { tokens, barriers, parlance, operators }
 }
 
 export function barrierType(title: string, scope: BarrierType['scope'] = 'tokens'): BarrierType {
@@ -38,10 +46,23 @@ export const PASSIVE = barrierType('Passivstruktur')
 export const NUMERAL = barrierType('Zahlwort')
 export const LONG = barrierType('Langer Satz', 'sentence')
 
+export function operatorDefinition(operator: string): OperatorDefinition {
+  return { id: operator, operator, definition: `Definition von ${operator}` }
+}
+
+export const NENNEN = operatorDefinition('nennen')
+export const ERLAEUTERN = operatorDefinition('erläutern')
+
+/** An occurrence of an operator, matched by the lemma of its single token. */
+export function operator(definition: OperatorDefinition, token: number): OperatorOccurrence {
+  return { operator: definition.id, lemma: definition.operator, tokens: [token] }
+}
+
 export function result(...sentences: Sentence[]): AnalysisResult {
   return {
     sentences,
     barrier_types: Object.fromEntries([PASSIVE, NUMERAL, LONG].map((t) => [t.id, t])),
+    operator_definitions: Object.fromEntries([NENNEN, ERLAEUTERN].map((d) => [d.id, d])),
   }
 }
 

@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { layoutAnalysis } from './layout'
-import { LONG, NUMERAL, PASSIVE, result, sentence } from './testing'
+import { ERLAEUTERN, LONG, NENNEN, NUMERAL, operator, PASSIVE, result, sentence } from './testing'
 
 const slice = (text: string, range: { start: number; end: number }) =>
   text.slice(range.start, range.end)
@@ -121,5 +121,46 @@ describe('layoutAnalysis', () => {
     expect(layout.tokenAt(9)).toEqual({ ref: '1:0', text: 'Zwei' })
     expect(layout.tokenAt(10)).toBeNull()
     expect(layout.tokenAt(4)).toBeNull() // punctuation is not a word
+  })
+
+  describe('operators', () => {
+    const layout = layoutAnalysis(
+      result(
+        sentence('Nennen Sie Beispiele. ', [], null, [operator(NENNEN, 0)]),
+        sentence('Bitte 😀 erläutere und tu das.', [], null, [
+          operator(ERLAEUTERN, 2),
+          { operator: 'unbekannt', lemma: 'tun', tokens: [4] },
+        ]),
+      ),
+    )
+
+    it('locates operators by their tokens and ids', () => {
+      expect(
+        layout.operators.map((o) => ({
+          id: o.id,
+          sentence: o.sentence,
+          text: o.text,
+          located: o.ranges.map((range) => slice(layout.text, range)),
+        })),
+      ).toEqual([
+        { id: '0:0', sentence: 0, text: 'Nennen', located: ['Nennen'] },
+        { id: '1:0', sentence: 1, text: 'erläutere', located: ['erläutere'] },
+      ])
+    })
+
+    it('resolves the definition and keeps the lemma', () => {
+      const [, erlaeutern] = layout.operators
+
+      expect(erlaeutern!.definition).toEqual(ERLAEUTERN)
+      expect(erlaeutern!.lemma).toBe('erläutern')
+    })
+
+    it('skips operators without a definition', () => {
+      expect(layout.operators.map((o) => o.definition.id)).not.toContain('unbekannt')
+    })
+
+    it('has no operators if they were not requested', () => {
+      expect(layoutAnalysis(result(sentence('Nennen Sie.'))).operators).toEqual([])
+    })
   })
 })

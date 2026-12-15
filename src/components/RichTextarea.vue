@@ -196,13 +196,11 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
-import { Extension } from '@tiptap/core'
-import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state'
-import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
-import { documentRange, editorText } from './editorText'
+import { editorText } from './editorText'
 import { DelimitedMath } from './delimitedMath'
 import {
   createMarkdownMarked,
@@ -211,14 +209,15 @@ import {
   MarkdownInlineMath,
 } from './mathMarkdown'
 
-import type { OperatorHighlight } from '@/operatorHighlights'
 import {
   analysisOffsetAt,
   createAnalysisHighlight,
+  createAnalysisKey,
   relocateAnalysisTransaction,
   showAnalysis,
 } from '@/analysis/editorExtension'
 import type { AnalysisLayout, TokenRef } from '@/analysis/layout'
+import type { ComparedText } from '@/analysis/validation'
 
 defineOptions({
   inheritAttrs: false,
@@ -229,10 +228,14 @@ const props = withDefaults(
     modelValue?: string
     readonly?: boolean
     highlightMode?: 'all' | 'barriers' | 'operators'
-    operators?: OperatorHighlight[]
     placeholder?: string
     /** The analysis of (an earlier version of) the analysis text. */
     analysis?: AnalysisLayout | null
+    /**
+     * The analysis of (an earlier version of) the analysis text made when validating its
+     * translation, whose operators are shown instead of the analysis' ones in mode `all`.
+     */
+    comparison?: ComparedText | null
     /** Barrier occurrences to emphasize. */
     activeOccurrences?: ReadonlySet<string>
     parlanceTokens?: ReadonlySet<TokenRef>
@@ -241,9 +244,9 @@ const props = withDefaults(
     modelValue: '',
     readonly: false,
     highlightMode: 'all',
-    operators: () => [],
     placeholder: '',
     analysis: null,
+    comparison: null,
     activeOccurrences: () => new Set(),
     parlanceTokens: () => new Set(),
   },
@@ -305,40 +308,31 @@ const analysisHighlight = createAnalysisHighlight({
   getParlanceTokens: () => props.parlanceTokens,
   showBarriers: () => props.highlightMode !== 'operators',
   showParlance: () => props.highlightMode === 'all',
+  showOperators: () =>
+    props.highlightMode === 'operators' || (props.highlightMode === 'all' && !props.comparison),
   onAnalysedSentencesChange: (sentences) => emit('analysed-sentences', sentences),
   onCaretOccurrencesChange: (occurrences) => emit('barrier-caret', occurrences),
 })
 
-const operatorHighlight = Extension.create({
-  name: 'operatorHighlight',
-  addProseMirrorPlugins() {
-    return [
-      new Plugin({
-        props: {
-          decorations: ({ doc }) => {
-            const decorations: Decoration[] = []
-            if (props.highlightMode !== 'barriers') {
-              for (const [index, operator] of props.operators.entries()) {
-                const range = documentRange(doc, operator)
-                if (!range) continue
-                const attrs: Record<string, string> = {
-                  class: 'operator-highlight',
-                  'data-operator': String(index),
-                  'data-side': 'input',
-                  'aria-describedby': `operator-input-${index}`,
-                  tabindex: '0',
-                }
-                if (operator.match) attrs['data-match'] = operator.match
-                decorations.push(Decoration.inline(range.from, range.to, attrs))
-              }
-            }
-            return DecorationSet.create(doc, decorations)
-          },
-        },
-      }),
-    ]
+// The comparison is tracked on its own, as it may be of another version of the text.
+const comparisonKey = createAnalysisKey('comparison')
+const comparisonHighlight = createAnalysisHighlight(
+  {
+    key: comparisonKey,
+    getLayout: () => props.comparison?.layout ?? null,
+    getActiveOccurrences: () => new Set(),
+    getParlanceTokens: () => new Set(),
+    showBarriers: () => false,
+    showParlance: () => false,
+    showOperators: () => props.highlightMode === 'all',
+    getOperatorMatches: () => props.comparison?.matches ?? new Map(),
+    // Which text is not analysed is up to the analysis.
+    markUnanalysed: false,
+    onAnalysedSentencesChange: () => {},
+    onCaretOccurrencesChange: () => {},
   },
-})
+  'comparisonHighlight',
+)
 
 let lastValue = props.modelValue
 let replacingContent = false
@@ -385,7 +379,7 @@ const editor = useEditor({
             shouldSkip: () => replacingContent,
           }),
           analysisHighlight,
-          operatorHighlight,
+          comparisonHighlight,
         ]
       : []),
   ],
@@ -393,6 +387,7 @@ const editor = useEditor({
     if (props.readonly) return
     emit('update:analysisText', editorText(editor.state.doc).text)
     if (props.analysis) showAnalysis(editor.view, props.analysis)
+    if (props.comparison) showAnalysis(editor.view, props.comparison.layout, comparisonKey)
   },
   onUpdate: ({ editor }) => {
     if (props.readonly || sourceMode.value) return
@@ -432,6 +427,11 @@ function updateSource(value: string) {
   if (props.analysis) {
     instance.view.dispatch(relocateAnalysisTransaction(instance.state, previous, props.analysis))
   }
+  if (props.comparison) {
+    instance.view.dispatch(
+      relocateAnalysisTransaction(instance.state, previous, props.comparison.layout, comparisonKey),
+    )
+  }
   emit('update:modelValue', value)
 }
 
@@ -451,12 +451,16 @@ watch(
 )
 
 watch(
-  [
-    () => props.highlightMode,
-    () => props.activeOccurrences,
-    () => props.parlanceTokens,
-    () => props.operators,
-  ],
+  () => props.comparison,
+  (comparison) => {
+    if (editor.value && !props.readonly) {
+      showAnalysis(editor.value.view, comparison?.layout ?? null, comparisonKey)
+    }
+  },
+)
+
+watch(
+  [() => props.highlightMode, () => props.activeOccurrences, () => props.parlanceTokens],
   () => {
     if (!editor.value) return
     editor.value.view.dispatch(editor.value.state.tr)

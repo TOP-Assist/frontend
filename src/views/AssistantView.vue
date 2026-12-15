@@ -9,9 +9,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 import { computed, ref, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import {
   analyzeText,
-  analyzeOperators,
   validateTranslation,
-  type OperatorAnalysis,
   type ValidationResult,
   fetchBarrierDefinitions,
   fetchParlanceWords,
@@ -22,13 +20,13 @@ import {
   type FeedbackRequest,
   type ParlanceWord,
 } from '@/api'
-import { compareOperatorPositions } from '@/operatorHighlights'
 import { translationBarriers, translationParlance, type BarrierFocus } from '@/analysis/exploration'
 import { layoutAnalysis, type AnalysisLayout, type TokenRef } from '@/analysis/layout'
 import { useBarrierExploration } from '@/analysis/useBarrierExploration'
+import { layoutValidation, type ValidationLayout } from '@/analysis/validation'
 import BarrierList from '@/components/BarrierList.vue'
 import FeedbackModal from '@/components/FeedbackModal.vue'
-import OperatorInspector from '@/components/OperatorInspector.vue'
+import OperatorInspector, { type InspectedOperators } from '@/components/OperatorInspector.vue'
 import OperatorComparison from '@/components/OperatorComparison.vue'
 import RichTextarea from '@/components/RichTextarea.vue'
 import AnalysisResults from '@/components/AnalysisResults.vue'
@@ -50,54 +48,40 @@ watch(selectedDomain, (val) => {
 })
 
 const wait_res = ref(false)
-const operatorAnalysis = ref<OperatorAnalysis>()
 const analysisTab = ref<'Barrieren' | 'Operatoren'>('Barrieren')
-const operatorStatus = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const comparison = ref<ValidationResult['results']>()
+/** Both texts of the last validated translation, with how their operators compare. */
+const comparedTexts = shallowRef<ValidationLayout>()
 const comparisonStatus = ref<'loading' | 'ready' | 'error'>()
 let analysisRequest = 0
 let translationRequest = 0
 
-const comparisonMeta = computed(
-  () => comparison.value?.operator_consistency_deterministic_with_order?.meta,
-)
-const comparedOperators = computed(() => {
-  const meta = comparisonMeta.value
-  if (!meta) return
-  return {
-    input: compareOperatorPositions(
-      meta.input_occurrences,
-      meta.input_operators_lemmatized,
-      meta.output_operators_lemmatized,
-    ),
-    output: compareOperatorPositions(
-      meta.output_occurrences,
-      meta.output_operators_lemmatized,
-      meta.input_operators_lemmatized,
-    ),
-  }
-})
 const renderedTranslation = computed(() =>
-  translationDocument(target_text.value, comparedOperators.value?.output),
+  translationDocument(target_text.value, comparedTexts.value?.output),
 )
-const sourceOperators = computed(() =>
-  translation_mode.value && comparisonMeta.value
-    ? comparedOperators.value?.input
-    : operatorAnalysis.value?.occurrences?.map((occurrence, i) => ({
-        ...occurrence,
-        lemma:
-          operatorAnalysis.value?.operators_lemmatized?.[i] ?? operatorAnalysis.value?.operators[i],
-      })),
+/** The validated source text, whose operators the source editor shows when translating. */
+const sourceComparison = computed(() =>
+  translation_mode.value ? comparedTexts.value?.input : undefined,
 )
+const inspectedSource = computed((): InspectedOperators | undefined => {
+  if (sourceComparison.value) {
+    const { layout, matches } = sourceComparison.value
+    return { operators: layout.operators, matches }
+  }
+  return analysis.value ? { operators: analysis.value.operators } : undefined
+})
+const inspectedTranslation = computed((): InspectedOperators | undefined => {
+  const output = comparedTexts.value?.output
+  return output && { operators: output.layout.operators, matches: output.matches }
+})
 
 watch(
   src_text,
   () => {
     analysisRequest++
     translationRequest++
-    operatorAnalysis.value = undefined
-    operatorStatus.value = 'idle'
     comparison.value = undefined
+    comparedTexts.value = undefined
     comparisonStatus.value = undefined
     src_text_cached.value = ''
     wait_res.value = false
@@ -117,6 +101,9 @@ const analysis = shallowRef<AnalysisLayout | null>(null)
 const analysisStatus = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 /** Sentences of the analysis that the user has not changed since. */
 const analysedSentences = shallowRef<ReadonlySet<number>>(new Set())
+const analysedOperators = computed(() =>
+  analysis.value?.operators.filter((operator) => analysedSentences.value.has(operator.sentence)),
+)
 const parlanceTokens = shallowRef<ReadonlySet<TokenRef>>(new Set())
 const {
   hovered: hoveredBarriers,
@@ -216,8 +203,9 @@ async function translate() {
 async function compareOperators(input: string, output: string, request: number) {
   comparisonStatus.value = 'loading'
   try {
-    const { results } = await validateTranslation(input, output)
+    const validation = await validateTranslation(input, output)
     if (request !== translationRequest) return
+    const { results } = validation
     if (
       !results.operator_consistency_deterministic_with_order ||
       !results.operator_consistency_deterministic_without_order
@@ -226,20 +214,14 @@ async function compareOperators(input: string, output: string, request: number) 
       return
     }
     comparison.value = results
+    // The colors show where operators are, regardless of their order.
+    comparedTexts.value = layoutValidation(
+      validation,
+      'operator_consistency_deterministic_without_order',
+    )
     comparisonStatus.value = 'ready'
   } catch {
     if (request === translationRequest) comparisonStatus.value = 'error'
-  }
-}
-
-async function analyzeSourceOperators(input: string, request: number) {
-  try {
-    const result = await analyzeOperators(input)
-    if (request !== analysisRequest) return
-    operatorAnalysis.value = result
-    operatorStatus.value = 'ready'
-  } catch {
-    if (request === analysisRequest) operatorStatus.value = 'error'
   }
 }
 
@@ -247,9 +229,6 @@ async function analyzeSource() {
   const input = src_analysis_text.value
   if (!input.trim()) return
   const request = ++analysisRequest
-  operatorAnalysis.value = undefined
-  operatorStatus.value = 'loading'
-  void analyzeSourceOperators(input, request)
   analysisStatus.value = 'loading'
   try {
     const answer = await analyzeText(input, all_parlance_words.value)
@@ -343,8 +322,8 @@ function on_copy() {
 <template>
   <OperatorInspector
     class="assistant-workspace"
-    :input="sourceOperators"
-    :output="comparedOperators?.output"
+    :input="inspectedSource"
+    :output="inspectedTranslation"
     :translation-mode="translation_mode"
   >
     <div class="domain-selector-container">
@@ -359,9 +338,9 @@ function on_copy() {
         :highlight-mode="
           translation_mode ? 'all' : analysisTab === 'Barrieren' ? 'barriers' : 'operators'
         "
-        :operators="sourceOperators"
         v-model:analysis-text="src_analysis_text"
         :analysis="analysis"
+        :comparison="sourceComparison"
         :active-occurrences="activeOccurrences"
         :parlance-tokens="parlanceTokens"
         placeholder="Prüfungsaufgabe hier eingeben oder einfügen"
@@ -456,8 +435,8 @@ function on_copy() {
       v-show="!translation_mode"
       v-model:tab="analysisTab"
       class="textarea result-pane"
-      :analysis="operatorAnalysis"
-      :status="operatorStatus"
+      :operators="analysedOperators"
+      :status="analysisStatus"
     >
       <template #barriers>
         <BarrierList

@@ -32,18 +32,40 @@ export interface BarrierOccurrence {
   tokens: number[]
 }
 
+/** An operator, i.e. a verb that states what a task asks for. */
+export interface OperatorDefinition {
+  /** Stable identifier that operator occurrences refer to. */
+  id: string
+  operator: string
+  definition: string
+}
+
+/** One occurrence of an operator within a sentence. */
+export interface OperatorOccurrence {
+  /** The `id` of the operator. */
+  operator: string
+  /** The lemma by which the occurrence was matched. */
+  lemma: string
+  /** Sorted indices into the sentence's `tokens`. */
+  tokens: number[]
+}
+
 export interface Sentence {
   tokens: Token[]
   /** `null` if barrier analysis was not requested. */
   barriers: BarrierOccurrence[] | null
   /** Sorted indices into `tokens`; `null` if parlance analysis was not requested. */
   parlance: number[] | null
+  /** `null` if operator analysis was not requested. */
+  operators: OperatorOccurrence[] | null
 }
 
 export interface AnalysisResult {
   sentences: Sentence[]
   /** All barrier types occurring in `sentences`, by `id`. */
   barrier_types: Record<string, BarrierType>
+  /** All operators occurring in `sentences`, by `id`. */
+  operator_definitions: Record<string, OperatorDefinition>
 }
 
 /** A technical term ("Fachwort") of a domain's vocabulary. */
@@ -89,39 +111,40 @@ export interface FeedbackRequest {
   }
 }
 
-/** Surface token with Unicode code-point offsets [start, end) in the submitted text. */
-export interface OperatorOccurrence {
-  token: string
-  start: number
-  end: number
+/** An annotation in one of the texts of a validation. */
+export interface OccurrenceRef {
+  /** The list in `Sentence` that the annotation is part of. */
+  layer: 'operators'
+  sentence: number
+  /** The index of the annotation in the sentence's `layer`. */
+  index: number
 }
 
-export interface OperatorDefinition {
-  operator: string
-  definition: string
+/** A statement of a validator about annotations of the input and/or output text. */
+export interface Finding {
+  /** What the validator found; each validator has its own labels. */
+  label: string
+  input: OccurrenceRef[]
+  output: OccurrenceRef[]
 }
 
-export interface OperatorAnalysis {
-  operators: string[]
-  operators_lemmatized?: string[]
-  occurrences?: OperatorOccurrence[]
+export interface Metric {
+  metric: string
+  /** `null` if the metric does not apply, e.g. without any operators. */
+  score: number | null
+  parameters: Record<string, unknown>
+  findings: Finding[]
+  meta: Record<string, unknown>
 }
 
-interface OperatorMetric {
-  score: number
-  meta: {
-    input_operators: string[]
-    output_operators: string[]
-    input_operators_lemmatized: string[]
-    output_operators_lemmatized: string[]
-    input_occurrences?: OperatorOccurrence[]
-    output_occurrences?: OperatorOccurrence[]
-  }
-}
-
+/** The validation of a translation, based on the analyses of both texts. */
 export interface ValidationResult {
+  /** The analysis of the input text that findings refer to. */
+  input: AnalysisResult
+  /** The analysis of the output text that findings refer to. */
+  output: AnalysisResult
   results: {
-    operator_consistency_deterministic_with_order?: OperatorMetric
-    operator_consistency_deterministic_without_order?: OperatorMetric
+    operator_consistency_deterministic_with_order?: Metric
+    operator_consistency_deterministic_without_order?: Metric
   }
 }

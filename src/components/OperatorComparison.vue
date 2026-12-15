@@ -24,7 +24,7 @@ const percent = new Intl.NumberFormat('de-DE', { style: 'percent', maximumFracti
     <span v-if="status === 'loading'">Operatoren werden verglichen …</span>
     <span v-else-if="status === 'error'">Der Operatorenvergleich ist nicht verfügbar.</span>
     <template v-else-if="ordered && unordered">
-      <span v-if="!ordered.meta.input_operators.length && !ordered.meta.output_operators.length">
+      <span v-if="ordered.score === null || unordered.score === null">
         In beiden Texten wurden keine Operatoren gefunden.
       </span>
       <template v-else>

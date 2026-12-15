@@ -7,8 +7,6 @@ import type {
   AnalysisResult,
   BarrierType,
   FeedbackRequest,
-  OperatorAnalysis,
-  OperatorDefinition,
   ValidationResult,
   ParlanceWord,
   TranslationRequest,
@@ -54,16 +52,13 @@ export function fetchBarrierDefinitions(): Promise<BarrierType[]> {
   return request('/analysis/barriers', 'Barrier lookup failed')
 }
 
+/** Analyze a text for barriers, the given parlance words and operators. */
 export function analyzeText(text: string, parlanceWords: ParlanceWord[]): Promise<AnalysisResult> {
-  return request('/analysis', 'Analysis failed', jsonBody({ text, parlance_words: parlanceWords }))
-}
-
-export function fetchOperatorDefinitions(): Promise<OperatorDefinition[]> {
-  return request('/analysis/operators', 'Operatorendefinitionen konnten nicht geladen werden')
-}
-
-export function analyzeOperators(input: string): Promise<OperatorAnalysis> {
-  return request('/analysis/operators', 'Operatorenanalyse fehlgeschlagen', jsonBody({ input }))
+  return request(
+    '/analysis',
+    'Analysis failed',
+    jsonBody({ text, parlance_words: parlanceWords, check_operators: true }),
+  )
 }
 
 export function validateTranslation(input: string, output: string): Promise<ValidationResult> {

@@ -6,34 +6,20 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
 <script setup lang="ts">
-import { computed, watch } from 'vue'
-import type { OperatorAnalysis } from '@/api'
-import { definitions, catalogStatus, loadDefinitions } from './operatorDefinitions'
+import type { LocatedOperator } from '@/analysis/layout'
 
 const tabs = ['Barrieren', 'Operatoren'] as const
 type Tab = (typeof tabs)[number]
 const tab = defineModel<Tab>('tab', { required: true })
-const props = defineProps<{
-  analysis?: OperatorAnalysis
+defineProps<{
+  /** The operators of the sentences that are still analysed; none without an analysis. */
+  operators?: readonly LocatedOperator[]
   status: 'idle' | 'loading' | 'ready' | 'error'
 }>()
 
-const operatorRows = computed(() => {
-  const analysis = props.analysis
-  return analysis?.operators.map((operator, index) => {
-    const lemma = analysis.operators_lemmatized?.[index] ?? operator
-    const entry = definitions.value?.get(lemma.toLowerCase())
-    const name = entry?.operator ?? lemma
-    return {
-      title: name.charAt(0).toUpperCase() + name.slice(1),
-      textForm: analysis.occurrences?.[index]?.token ?? operator,
-      definition: entry?.definition,
-    }
-  })
-})
-watch(tab, (selected) => {
-  if (selected === 'Operatoren' && catalogStatus.value === 'idle') void loadDefinitions()
-})
+function capitalize(text: string) {
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
 
 function navigate(event: KeyboardEvent) {
   let next: Tab
@@ -92,21 +78,17 @@ function navigate(event: KeyboardEvent) {
       <div role="status">
         <p v-if="status === 'loading'">Operatoren werden ermittelt …</p>
         <p v-else-if="status === 'error'">Operatorenanalyse nicht verfügbar.</p>
-        <p v-else-if="analysis && !analysis.operators.length">Keine Operatoren gefunden.</p>
-        <template v-if="analysis?.operators.length">
-          <p v-if="catalogStatus === 'loading'">Definitionen werden geladen …</p>
-          <p v-else-if="catalogStatus === 'error'">
-            Definitionen konnten nicht geladen werden.
-            <button @click="loadDefinitions">Erneut versuchen</button>
-          </p>
-        </template>
+        <p v-else-if="operators && !operators.length">Keine Operatoren gefunden.</p>
       </div>
-      <dl v-if="operatorRows?.length">
-        <template v-for="(row, index) in operatorRows" :key="index">
+      <dl v-if="status !== 'loading' && operators?.length">
+        <template v-for="operator in operators" :key="operator.id">
           <dt>
-            <strong>{{ row.title }}</strong> <span class="text-form">(<em>„{{ row.textForm }}“</em>)</span>
+            <strong>{{ capitalize(operator.definition.operator) }}</strong>
+            <span class="text-form"
+              >(<em>„{{ operator.text }}“</em>)</span
+            >
           </dt>
-          <dd v-if="definitions">{{ row.definition ?? 'Definition nicht verfügbar' }}</dd>
+          <dd>{{ operator.definition.definition }}</dd>
         </template>
       </dl>
     </div>
