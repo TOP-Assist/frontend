@@ -130,6 +130,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
       class="editor-content"
       @click="closeContextMenu"
       @dblclick="handleDoubleClick"
+      @mouseover="handleMouseOver"
+      @mouseleave="setHovered([])"
     />
 
     <textarea
@@ -151,10 +153,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
       <button
         type="button"
         class="context-menu-item"
-        :class="{ remove: contextMenu.isExistingWord }"
-        @click="toggleParlanceWord"
+        :class="{ remove: contextMenu.isParlance }"
+        @click="toggleParlance"
       >
-        {{ contextMenu.isExistingWord ? 'Fachwort entfernen' : 'Fachwort hinzufügen' }}
+        {{ contextMenu.isParlance ? 'Fachwort entfernen' : 'Fachwort hinzufügen' }}
       </button>
     </div>
 
@@ -200,8 +202,7 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
-import type { Barrier, ParlanceMatch } from '@/api'
-import { analysisSpan, documentRange, editorText, remapSpans, remapSourceSpans } from './editorText'
+import { documentRange, editorText } from './editorText'
 import { DelimitedMath } from './delimitedMath'
 import {
   createMarkdownMarked,
@@ -211,6 +212,13 @@ import {
 } from './mathMarkdown'
 
 import type { OperatorHighlight } from '@/operatorHighlights'
+import {
+  analysisOffsetAt,
+  createAnalysisHighlight,
+  relocateAnalysisTransaction,
+  showAnalysis,
+} from '@/analysis/editorExtension'
+import type { AnalysisLayout, TokenRef } from '@/analysis/layout'
 
 defineOptions({
   inheritAttrs: false,
@@ -220,36 +228,41 @@ const props = withDefaults(
   defineProps<{
     modelValue?: string
     readonly?: boolean
-    barriers?: Barrier[]
     highlightMode?: 'all' | 'barriers' | 'operators'
     operators?: OperatorHighlight[]
     placeholder?: string
-    parlance_words?: ParlanceMatch[]
+    /** The analysis of (an earlier version of) the analysis text. */
+    analysis?: AnalysisLayout | null
+    /** Barrier occurrences to emphasize. */
+    activeOccurrences?: ReadonlySet<string>
+    parlanceTokens?: ReadonlySet<TokenRef>
   }>(),
   {
     modelValue: '',
     readonly: false,
-    barriers: () => [],
     highlightMode: 'all',
     operators: () => [],
     placeholder: '',
-    parlance_words: () => [],
+    analysis: null,
+    activeOccurrences: () => new Set(),
+    parlanceTokens: () => new Set(),
   },
 )
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
+  /** The plain text of the editor content, as it is analysed. */
   'update:analysisText': [value: string]
-  'update:barriers': [value: Barrier[]]
-  'update:parlance_words': [value: ParlanceMatch[]]
+  /** The sentences of `analysis` that still match the text. */
+  'analysed-sentences': [sentences: Set<number>]
+  /** Barrier occurrences under the mouse pointer. */
+  'barrier-hover': [occurrences: string[]]
+  /** Barrier occurrences under the caret, whenever the caret moves. */
+  'barrier-caret': [occurrences: string[]]
+  'toggle-parlance': [token: TokenRef]
 }>()
 
-const contextMenu = ref<{
-  x: number
-  y: number
-  word: ParlanceMatch
-  isExistingWord: boolean
-} | null>(null)
+const contextMenu = ref<{ x: number; y: number; token: TokenRef; isParlance: boolean } | null>(null)
 
 const headingLevels = [1, 2, 3] as const
 const sourceMode = ref(false)
@@ -286,35 +299,24 @@ function textToHtml(text: string) {
     .join('')
 }
 
-const annotations = Extension.create({
-  name: 'taskAnnotations',
+const analysisHighlight = createAnalysisHighlight({
+  getLayout: () => props.analysis,
+  getActiveOccurrences: () => props.activeOccurrences,
+  getParlanceTokens: () => props.parlanceTokens,
+  showBarriers: () => props.highlightMode !== 'operators',
+  showParlance: () => props.highlightMode === 'all',
+  onAnalysedSentencesChange: (sentences) => emit('analysed-sentences', sentences),
+  onCaretOccurrencesChange: (occurrences) => emit('barrier-caret', occurrences),
+})
+
+const operatorHighlight = Extension.create({
+  name: 'operatorHighlight',
   addProseMirrorPlugins() {
     return [
       new Plugin({
         props: {
           decorations: ({ doc }) => {
-            const barriersByRange = new Map<
-              string,
-              { from: number; to: number; numbers: string[] }
-            >()
-            for (const barrier of props.highlightMode === 'operators' ? [] : props.barriers) {
-              const range = documentRange(doc, barrier)
-              if (!range) continue
-              const key = `${range.from}:${range.to}`
-              const existing = barriersByRange.get(key)
-              if (existing) existing.numbers.push(barrier.barrier_number)
-              else barriersByRange.set(key, { ...range, numbers: [barrier.barrier_number] })
-            }
-            const decorations = [...barriersByRange.values()].map(({ from, to, numbers }) =>
-              Decoration.inline(from, to, { class: 'barrier', 'data-barrier': numbers.join(',') }),
-            )
-            for (const word of props.highlightMode === 'all' ? props.parlance_words : []) {
-              const range = documentRange(doc, word)
-              if (range)
-                decorations.push(
-                  Decoration.inline(range.from, range.to, { class: 'parlance-word' }),
-                )
-            }
+            const decorations: Decoration[] = []
             if (props.highlightMode !== 'barriers') {
               for (const [index, operator] of props.operators.entries()) {
                 const range = documentRange(doc, operator)
@@ -382,27 +384,23 @@ const editor = useEditor({
           DelimitedMath.configure({
             shouldSkip: () => replacingContent,
           }),
-          annotations,
+          analysisHighlight,
+          operatorHighlight,
         ]
       : []),
   ],
   onCreate: ({ editor }) => {
-    if (!props.readonly) emit('update:analysisText', editorText(editor.state.doc).text)
+    if (props.readonly) return
+    emit('update:analysisText', editorText(editor.state.doc).text)
+    if (props.analysis) showAnalysis(editor.view, props.analysis)
   },
-  onUpdate: ({ editor, transaction, appendedTransactions }) => {
+  onUpdate: ({ editor }) => {
     if (props.readonly || sourceMode.value) return
 
-    const { doc } = editor.state
-    const transactions = [transaction, ...appendedTransactions]
     lastValue = editor.isEmpty ? '' : editor.getMarkdown()
     closeContextMenu()
     emit('update:modelValue', lastValue)
-    emit('update:analysisText', editorText(doc).text)
-    if (props.barriers.length)
-      emit('update:barriers', remapSpans(props.barriers, transactions, doc))
-    if (props.parlance_words.length) {
-      emit('update:parlance_words', remapSpans(props.parlance_words, transactions, doc))
-    }
+    emit('update:analysisText', editorText(editor.state.doc).text)
   },
 })
 
@@ -429,15 +427,12 @@ function updateSource(value: string) {
   const instance = editor.value
   if (!instance || value === lastValue) return
 
-  const before = instance.state.doc
+  const previous = instance.state
   replaceContent(value)
-  const after = instance.state.doc
-  emit('update:modelValue', value)
-  if (props.barriers.length)
-    emit('update:barriers', remapSourceSpans(props.barriers, before, after))
-  if (props.parlance_words.length) {
-    emit('update:parlance_words', remapSourceSpans(props.parlance_words, before, after))
+  if (props.analysis) {
+    instance.view.dispatch(relocateAnalysisTransaction(instance.state, previous, props.analysis))
   }
+  emit('update:modelValue', value)
 }
 
 watch(
@@ -449,10 +444,17 @@ watch(
 )
 
 watch(
+  () => props.analysis,
+  (analysis) => {
+    if (editor.value && !props.readonly) showAnalysis(editor.value.view, analysis)
+  },
+)
+
+watch(
   [
     () => props.highlightMode,
-    () => props.barriers,
-    () => props.parlance_words,
+    () => props.activeOccurrences,
+    () => props.parlanceTokens,
     () => props.operators,
   ],
   () => {
@@ -579,7 +581,7 @@ function toggleSourceMode() {
 }
 
 function handleDoubleClick(event: MouseEvent) {
-  if (props.readonly || !editor.value) return
+  if (props.readonly || !editor.value || !props.analysis) return
   const { state, view } = editor.value
   const selection = view.dom.ownerDocument.getSelection()
   if (!selection?.rangeCount || selection.isCollapsed) return
@@ -588,32 +590,42 @@ function handleDoubleClick(event: MouseEvent) {
   const range = selection.getRangeAt(0)
   if (!view.dom.contains(range.startContainer) || !view.dom.contains(range.endContainer)) return
   const from = view.posAtDOM(range.startContainer, range.startOffset)
-  const to = view.posAtDOM(range.endContainer, range.endOffset)
-  const selected = analysisSpan(state.doc, from, to)
-  const token = selected?.token.trim()
-  if (!selected || !token) return
+  const offset = analysisOffsetAt(state, from)
+  const token = offset === null ? null : props.analysis.tokenAt(offset)
+  if (!token) return
 
-  const start =
-    selected.start + Array.from(selected.token.slice(0, selected.token.indexOf(token))).length
-  const end = start + Array.from(token).length
-  const existing = props.parlance_words.some((word) => word.start === start && word.end === end)
   contextMenu.value = {
     x: event.clientX,
     y: event.clientY,
-    word: { start, end, token },
-    isExistingWord: existing,
+    token: token.ref,
+    isParlance: props.parlanceTokens.has(token.ref),
   }
 }
 
-function toggleParlanceWord() {
-  if (!contextMenu.value) return
-  const { word, isExistingWord } = contextMenu.value
-  const words = isExistingWord
-    ? props.parlance_words.filter((match) => match.start !== word.start || match.end !== word.end)
-    : [...props.parlance_words, word]
-  emit('update:parlance_words', words)
+function toggleParlance() {
+  if (contextMenu.value) emit('toggle-parlance', contextMenu.value.token)
   closeContextMenu()
 }
+
+let hovered = ''
+function setHovered(occurrences: string[]) {
+  if (occurrences.join(' ') === hovered) return
+  hovered = occurrences.join(' ')
+  emit('barrier-hover', occurrences)
+}
+
+function handleMouseOver(event: MouseEvent) {
+  const target = (event.target as HTMLElement).closest<HTMLElement>('[data-occurrences]')
+  setHovered(target?.dataset.occurrences?.split(' ') ?? [])
+}
+
+/** Scroll the first highlight of a barrier occurrence into view. */
+function revealOccurrence(id: string) {
+  const target = editor.value?.view.dom.querySelector(`[data-occurrences~="${id}"]`)
+  target?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+}
+
+defineExpose({ revealOccurrence })
 
 function closeContextMenu() {
   contextMenu.value = null
@@ -796,17 +808,72 @@ function closeContextMenu() {
   text-decoration: underline;
   text-decoration-color: #589b7a;
   text-underline-offset: 3px;
-  text-decoration-thickness: 3px;
-  position: relative;
+  text-decoration-thickness: 2px;
+  border-radius: 2px;
+  transition:
+    background-color 0.15s ease,
+    text-decoration-color 0.15s ease;
 }
 
-:deep(.barrier::after) {
-  content: attr(data-barrier);
-  font-size: 0.7em;
-  vertical-align: super;
-  margin-left: 2px;
-  color: #589b7a;
-  pointer-events: none;
+/* While a barrier is explored, all other barriers recede. */
+:deep(.has-active-barrier .barrier) {
+  text-decoration-color: #589b7a55;
+}
+
+:deep(.has-active-barrier .barrier.is-active) {
+  background-color: #589b7a33;
+  text-decoration-color: #2f6b4d;
+}
+
+:deep(.sentence-barrier.is-active) {
+  background-color: #589b7a1f;
+}
+
+/*
+ * A sentence with sentence-scoped barriers is bracketed. The brackets are inline boxes held
+ * to the sentence by a word joiner: a line never breaks between a bracket and the sentence,
+ * as it could next to an inline-block. They are as tall as the text, like the highlight of
+ * the active sentence, so their serifs are drawn inside the box and not as borders, which
+ * would make them taller than the line.
+ */
+:deep(.sentence-barrier-marker) {
+  --bracket-color: #589b7a99;
+  background:
+    linear-gradient(var(--bracket-color) 0 0) top / 100% 0.14em no-repeat padding-box,
+    linear-gradient(var(--bracket-color) 0 0) bottom / 100% 0.14em no-repeat padding-box;
+  cursor: default;
+}
+
+:deep(.sentence-barrier-marker::before) {
+  content: '\2060';
+}
+
+:deep(.sentence-barrier-marker.is-start) {
+  margin-right: 0.12em;
+  padding-left: 0.18em;
+  border-left: 0.22em solid var(--bracket-color);
+  border-radius: 0.2em 0 0 0.2em;
+}
+
+:deep(.sentence-barrier-marker.is-end) {
+  margin-left: 0.12em;
+  padding-right: 0.18em;
+  border-right: 0.22em solid var(--bracket-color);
+  border-radius: 0 0.2em 0.2em 0;
+}
+
+:deep(.sentence-barrier-marker.is-active) {
+  --bracket-color: #2f6b4d;
+}
+
+/* Text that was changed since the analysis and therefore has not been analysed. */
+:deep(.unanalysed) {
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 3px,
+    rgba(0, 0, 0, 0.09) 3px 6px
+  );
+  border-radius: 2px;
 }
 
 :deep(.parlance-word) {

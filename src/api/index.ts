@@ -5,7 +5,7 @@
 
 import type {
   AnalysisResult,
-  BarrierDefinition,
+  BarrierType,
   FeedbackRequest,
   OperatorAnalysis,
   OperatorDefinition,
@@ -50,7 +50,7 @@ export function fetchParlanceWords(domain: string, minFreq: number): Promise<Par
   return request(`/parlance?${params}`, 'Parlance lookup failed')
 }
 
-export function fetchBarrierDefinitions(): Promise<BarrierDefinition[]> {
+export function fetchBarrierDefinitions(): Promise<BarrierType[]> {
   return request('/analysis/barriers', 'Barrier lookup failed')
 }
 
