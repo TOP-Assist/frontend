@@ -277,20 +277,19 @@ function decorate(state: EditorState, options: AnalysisHighlightOptions): Decora
         occurrence,
       ])
     }
+    // Bracket each sentence; a caret at either end of it is drawn inside the brackets. Where
+    // such a sentence directly follows another one, its opening bracket must instead come
+    // after the other's closing bracket: widgets at one position are ordered by their side.
+    const ends = new Set([...sentenceScoped.keys()].map((sentence) => bySentence.get(sentence)!.to))
     for (const [sentence, occurrences] of sentenceScoped) {
       const range = bySentence.get(sentence)!
       const ids = occurrences.map((o) => o.id)
       const titles = occurrences.map((o) => o.type.title)
       const isActive = ids.some((id) => active.has(id))
+      const marker = { ids, titles, isActive }
       decorations.push(
-        Decoration.widget(range.from, () => sentenceMarker(ids, titles, isActive), {
-          side: -1,
-          ignoreSelection: true,
-          key: `sentence-barrier:${ids.join(' ')}:${isActive}`,
-          kind: 'sentence-marker',
-          occurrences: ids,
-          active: isActive,
-        }),
+        sentenceMarker(range.from, 'start', ends.has(range.from) ? 2 : -1, marker),
+        sentenceMarker(range.to, 'end', 1, marker),
       )
       if (isActive) {
         decorations.push(
@@ -326,15 +325,33 @@ function decorate(state: EditorState, options: AnalysisHighlightOptions): Decora
   return DecorationSet.create(state.doc, decorations)
 }
 
-function sentenceMarker(ids: string[], titles: string[], isActive: boolean): HTMLElement {
-  const marker = document.createElement('span')
-  marker.className = isActive ? 'sentence-barrier-marker is-active' : 'sentence-barrier-marker'
-  marker.dataset.occurrences = ids.join(' ')
-  marker.title = titles.join(', ')
-  marker.setAttribute('role', 'img')
-  marker.setAttribute('aria-label', titles.join(', '))
-  marker.contentEditable = 'false'
-  return marker
+/** The bracket opening (`start`) or closing (`end`) a sentence with sentence-scoped barriers. */
+function sentenceMarker(
+  pos: number,
+  edge: 'start' | 'end',
+  side: number,
+  { ids, titles, isActive }: { ids: string[]; titles: string[]; isActive: boolean },
+): Decoration {
+  const label = titles.join(', ')
+  const toDOM = () => {
+    const marker = document.createElement('span')
+    marker.className = `sentence-barrier-marker is-${edge}${isActive ? ' is-active' : ''}`
+    marker.dataset.occurrences = ids.join(' ')
+    marker.title = label
+    marker.setAttribute('role', 'img')
+    marker.setAttribute('aria-label', edge === 'start' ? label : `Ende: ${label}`)
+    marker.contentEditable = 'false'
+    return marker
+  }
+  return Decoration.widget(pos, toDOM, {
+    side,
+    ignoreSelection: true,
+    key: `sentence-barrier-${edge}:${side}:${ids.join(' ')}:${isActive}`,
+    kind: 'sentence-marker',
+    edge,
+    occurrences: ids,
+    active: isActive,
+  })
 }
 
 /** Mark all non-whitespace text outside of still-analysed sentences. */

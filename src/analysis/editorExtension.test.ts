@@ -57,16 +57,25 @@ function setup(
   let state = EditorState.create({ doc, plugins: [plugin] })
   state = state.apply(showAnalysisTransaction(state, analysis))
 
-  const shown = (kind: string, current = state) => {
+  const decorations = (kind: string, current = state) => {
     const set = plugin.props.decorations!.call(plugin, current) as DecorationSet | null
-    return (set?.find() ?? [])
-      .filter((decoration) => decoration.spec.kind === kind)
-      .map((decoration) => docTextBetween(current.doc, decoration.from, decoration.to))
+    return (set?.find() ?? []).filter((decoration) => decoration.spec.kind === kind)
+  }
+  const shown = (kind: string, current = state) =>
+    decorations(kind, current).map((decoration) =>
+      docTextBetween(current.doc, decoration.from, decoration.to),
+    )
+  const bracketed = (current = state) => {
+    const markers = decorations('sentence-marker', current)
+    const ends = markers.filter((marker) => marker.spec.edge === 'end')
+    return markers
+      .filter((marker) => marker.spec.edge === 'start')
+      .map((start, index) => docTextBetween(current.doc, start.from, ends[index]!.from))
   }
   const edit = (from: number, text: string, to = from) =>
     state.apply(state.tr.insertText(text, from, to))
 
-  return { state, shown, edit }
+  return { state, shown, decorations, bracketed, edit }
 }
 
 describe('analysis highlighting', () => {
@@ -153,14 +162,31 @@ describe('analysis highlighting', () => {
     ).toEqual(['werde', 'gerufen'])
   })
 
-  it('marks sentence-scoped barriers once per sentence instead of underlining them', () => {
+  it('brackets sentences with sentence-scoped barriers instead of underlining them', () => {
     const long = layoutAnalysis(
       result(sentence('Ein sehr langer Satz.', [{ type: LONG.id, tokens: [0, 1, 2, 3] }])),
     )
-    const { shown } = setup(long.text, long)
+    const { shown, bracketed } = setup(long.text, long)
 
     expect(shown('barrier')).toEqual([])
-    expect(shown('sentence-marker')).toEqual([''])
+    expect(bracketed()).toEqual(['Ein sehr langer Satz.'])
+  })
+
+  it('closes a bracketed sentence before opening one directly after it', () => {
+    const adjacent = layoutAnalysis(
+      result(
+        sentence('Ja.', [{ type: LONG.id, tokens: [0, 1] }]),
+        sentence('Nein.', [{ type: LONG.id, tokens: [0, 1] }]),
+      ),
+    )
+    const { decorations } = setup(adjacent.text, adjacent)
+
+    // Like ProseMirror draws them: by position, and at one position by side.
+    const markers = decorations('sentence-marker').sort(
+      (a, b) => a.from - b.from || a.spec.side - b.spec.side,
+    )
+    expect(markers[1]!.from).toBe(markers[2]!.from)
+    expect(markers.map((marker) => marker.spec.edge)).toEqual(['start', 'end', 'start', 'end'])
   })
 
   it('locates positions in the analysed text after earlier edits', () => {
@@ -215,11 +241,11 @@ describe('analysis highlighting in structured documents', () => {
   })
 
   it('places results across block boundaries and after formulas', () => {
-    const { shown } = setup(structured, analysed)
+    const { shown, bracketed } = setup(structured, analysed)
 
     expect(shown('barrier')).toEqual(['werde gerufen', 'Drei', 'werde'])
     expect(shown('parlance')).toEqual(['genug'])
-    expect(shown('sentence-marker')).toEqual([''])
+    expect(bracketed()).toEqual(['Aufgabe 1\n\nIch werde gerufen.'])
     expect(shown('unanalysed')).toEqual([])
   })
 

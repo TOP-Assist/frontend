@@ -829,19 +829,41 @@ function closeContextMenu() {
   background-color: #589b7a1f;
 }
 
+/*
+ * A sentence with sentence-scoped barriers is bracketed. The brackets are inline boxes held
+ * to the sentence by a word joiner: a line never breaks between a bracket and the sentence,
+ * as it could next to an inline-block. They are as tall as the text, like the highlight of
+ * the active sentence, so their serifs are drawn inside the box and not as borders, which
+ * would make them taller than the line.
+ */
 :deep(.sentence-barrier-marker) {
-  display: inline-block;
-  width: 0.35em;
-  height: 1em;
-  margin-right: 0.25em;
-  vertical-align: -0.1em;
-  border-radius: 0.2em;
-  background-color: #589b7a99;
+  --bracket-color: #589b7a99;
+  background:
+    linear-gradient(var(--bracket-color) 0 0) top / 100% 0.14em no-repeat padding-box,
+    linear-gradient(var(--bracket-color) 0 0) bottom / 100% 0.14em no-repeat padding-box;
   cursor: default;
 }
 
+:deep(.sentence-barrier-marker::before) {
+  content: '\2060';
+}
+
+:deep(.sentence-barrier-marker.is-start) {
+  margin-right: 0.12em;
+  padding-left: 0.18em;
+  border-left: 0.22em solid var(--bracket-color);
+  border-radius: 0.2em 0 0 0.2em;
+}
+
+:deep(.sentence-barrier-marker.is-end) {
+  margin-left: 0.12em;
+  padding-right: 0.18em;
+  border-right: 0.22em solid var(--bracket-color);
+  border-radius: 0 0.2em 0.2em 0;
+}
+
 :deep(.sentence-barrier-marker.is-active) {
-  background-color: #2f6b4d;
+  --bracket-color: #2f6b4d;
 }
 
 /* Text that was changed since the analysis and therefore has not been analysed. */
