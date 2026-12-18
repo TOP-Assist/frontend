@@ -8,26 +8,39 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from 'vue'
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom'
-import { operatorMatchLabels, type OperatorHighlight } from '@/operatorHighlights'
-import { catalogStatus, definitions, loadDefinitions } from './operatorDefinitions'
+import type { LocatedOperator } from '@/analysis/layout'
+import type { MatchedOperator, OperatorMatch, ValidationSide } from '@/analysis/validation'
+
+/** The operators of one text, as marked in it, and how they compare to the other text. */
+export interface InspectedOperators {
+  operators: readonly LocatedOperator[]
+  matches?: ReadonlyMap<string, MatchedOperator>
+}
 
 const props = defineProps<{
-  input?: OperatorHighlight[]
-  output?: OperatorHighlight[]
+  input?: InspectedOperators
+  output?: InspectedOperators
   translationMode: boolean
 }>()
+
+const matchLabels: Record<OperatorMatch, string> = {
+  same: 'Grün · Gleiche Stelle in der Operatorenreihenfolge beider Texte.',
+  moved: 'Gelb · Andere Stelle in der Operatorenreihenfolge des anderen Textes.',
+  unmatched: 'Rot · Keine Entsprechung im anderen Text.',
+}
+
 const workspace = ref<HTMLElement>()
 const popup = ref<HTMLElement>()
 const anchor = shallowRef<HTMLElement>()
 const active = computed(() => {
   const data = anchor.value?.dataset
   if (!data) return
-  const operators = data.side === 'input' ? props.input : props.output
-  return operators?.[Number(data.operator)]
+  const side: ValidationSide = data.side === 'input' ? 'input' : 'output'
+  const inspected = props[side]
+  const operator = inspected?.operators.find((o) => o.id === data.operator)
+  if (!operator) return
+  return { side, operator, matched: inspected!.matches?.get(operator.id) }
 })
-const entry = computed(() =>
-  definitions.value?.get((active.value?.lemma ?? active.value?.token ?? '').toLowerCase()),
-)
 let closeTimer: ReturnType<typeof setTimeout> | undefined
 
 function cancelClose() {
@@ -51,7 +64,6 @@ function inspect(event: Event) {
   if (!element) return
   cancelClose()
   anchor.value = element
-  if (catalogStatus.value === 'idle' || catalogStatus.value === 'error') void loadDefinitions()
 }
 function leave(event: PointerEvent | FocusEvent) {
   if (
@@ -76,12 +88,16 @@ watchEffect(
     const element = anchor.value
     const tooltip = popup.value
     if (!element || !tooltip || !active.value) return
-    const side = element.dataset.side === 'input' ? 'output' : 'input'
-    const paired = workspace.value?.querySelectorAll<HTMLElement>(
-      `[data-side="${side}"][data-operator="${active.value.counterpart}"]`,
+    const other = active.value.side === 'input' ? 'output' : 'input'
+    const paired = (active.value.matched?.counterparts ?? []).flatMap((id) =>
+      Array.from(
+        workspace.value?.querySelectorAll<HTMLElement>(
+          `[data-side="${other}"][data-operator="${id}"]`,
+        ) ?? [],
+      ),
     )
     // Paint the paired occurrence without mutating ProseMirror's document DOM.
-    const outlines = Array.from(paired ?? [], (node) =>
+    const outlines = paired.map((node) =>
       node.animate([{ outline: '2px solid currentColor' }], { duration: 0, fill: 'forwards' }),
     )
     let mounted = true
@@ -135,20 +151,11 @@ onBeforeUnmount(() => {
         @pointerenter="cancelClose"
         @pointerleave="scheduleClose"
       >
-        <strong>{{ entry?.operator ?? active.lemma ?? active.token }}</strong> („{{
-          active.token
-        }}“)
-        <p>
-          {{
-            entry?.definition ??
-            (catalogStatus === 'loading'
-              ? 'Definition wird geladen …'
-              : 'Definition nicht verfügbar.')
-          }}
-        </p>
-        <span class="operator-highlight" :data-match="active.match">{{
-          active.match
-            ? operatorMatchLabels[active.match]
+        <strong>{{ active.operator.definition.operator }}</strong> („{{ active.operator.text }}“)
+        <p>{{ active.operator.definition.definition }}</p>
+        <span class="operator-highlight" :data-match="active.matched?.match">{{
+          active.matched
+            ? matchLabels[active.matched.match]
             : 'Blau · Erkannter Operator im Ausgangstext.'
         }}</span>
       </div>

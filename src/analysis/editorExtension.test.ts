@@ -12,6 +12,7 @@ import type { DecorationSet } from '@tiptap/pm/view'
 import StarterKit from '@tiptap/starter-kit'
 import {
   analysisOffsetAt,
+  createAnalysisKey,
   createAnalysisPlugin,
   relocateAnalysisTransaction,
   showAnalysisTransaction,
@@ -20,9 +21,12 @@ import {
 import { layoutAnalysis, type AnalysisLayout } from './layout'
 import {
   docTextBetween,
+  ERLAEUTERN,
   LONG,
+  NENNEN,
   NUMERAL,
   offsetToPos,
+  operator,
   PASSIVE,
   result,
   sentence,
@@ -49,6 +53,7 @@ function setup(
     getParlanceTokens: () => new Set(analysis?.parlance),
     showBarriers: () => true,
     showParlance: () => true,
+    showOperators: () => true,
     onAnalysedSentencesChange: () => {},
     onCaretOccurrencesChange: () => {},
     ...overrides,
@@ -77,6 +82,13 @@ function setup(
 
   return { state, shown, decorations, bracketed, edit }
 }
+
+const operators = layoutAnalysis(
+  result(
+    sentence('Nennen Sie Beispiele. ', [], null, [operator(NENNEN, 0)]),
+    sentence('Erläutern Sie das.', [], null, [operator(ERLAEUTERN, 0)]),
+  ),
+)
 
 describe('analysis highlighting', () => {
   it('underlines barriers and highlights parlance words', () => {
@@ -202,6 +214,91 @@ describe('analysis highlighting', () => {
 
 const paragraph = (...content: JSONContent[]): JSONContent => ({ type: 'paragraph', content })
 const text = (value: string): JSONContent => ({ type: 'text', text: value })
+
+describe('operator highlighting', () => {
+  it('highlights operators by their ids', () => {
+    const { shown, decorations } = setup(operators.text, operators)
+
+    expect(shown('operator')).toEqual(['Nennen', 'Erläutern'])
+    expect(decorations('operator').map((d) => d.spec.operator)).toEqual(['0:0', '1:0'])
+  })
+
+  it('shows how operators compare to another text', () => {
+    const { decorations } = setup(operators.text, operators, {
+      getOperatorMatches: () => new Map([['1:0', { match: 'moved', counterparts: ['0:0'] }]]),
+    })
+
+    expect(decorations('operator').map((d) => d.spec.match)).toEqual([undefined, 'moved'])
+  })
+
+  it('hides operators unless they are shown', () => {
+    const { shown } = setup(operators.text, operators, { showOperators: () => false })
+
+    expect(shown('operator')).toEqual([])
+  })
+
+  it('hides the operators of an edited sentence', () => {
+    const { shown, edit } = setup(operators.text, operators)
+
+    const edited = edit(offsetToPos(operators.text.indexOf('das')), 'all ')
+
+    expect(shown('operator', edited)).toEqual(['Nennen'])
+  })
+})
+
+describe('several analyses in one editor', () => {
+  const comparisonKey = createAnalysisKey('comparison')
+
+  function setupBoth() {
+    const options = {
+      getActiveOccurrences: () => new Set<string>(),
+      getParlanceTokens: () => new Set<string>(),
+      showParlance: () => false,
+      onAnalysedSentencesChange: () => {},
+      onCaretOccurrencesChange: () => {},
+    }
+    // The barrier analysis is of an earlier version of the text.
+    const barriers = layoutAnalysis(
+      result(
+        sentence('Nennen Sie Beispiele. ', [{ type: NUMERAL.id, tokens: [2] }]),
+        sentence('Erläutern Sie es.'),
+      ),
+    )
+    const analysis = createAnalysisPlugin({
+      ...options,
+      getLayout: () => barriers,
+      showBarriers: () => true,
+      showOperators: () => false,
+    })
+    const comparison = createAnalysisPlugin({
+      ...options,
+      key: comparisonKey,
+      getLayout: () => operators,
+      showBarriers: () => false,
+      showOperators: () => true,
+      markUnanalysed: false,
+    })
+    const doc = Node.fromJSON(schema, textToDoc(operators.text))
+    let state = EditorState.create({ doc, plugins: [analysis, comparison] })
+    state = state.apply(showAnalysisTransaction(state, barriers))
+    state = state.apply(showAnalysisTransaction(state, operators, comparisonKey))
+
+    const shown = (plugin: typeof analysis) => {
+      const set = plugin.props.decorations!.call(plugin, state) as DecorationSet | null
+      return (set?.find() ?? []).map(
+        (d) => `${d.spec.kind}: ${docTextBetween(state.doc, d.from, d.to)}`,
+      )
+    }
+    return { analysisShown: shown(analysis), comparisonShown: shown(comparison) }
+  }
+
+  it('tracks each analysis on its own', () => {
+    const { analysisShown, comparisonShown } = setupBoth()
+
+    expect(analysisShown).toEqual(['barrier: Beispiele', 'unanalysed: Erläutern Sie das.'])
+    expect(comparisonShown).toEqual(['operator: Nennen', 'operator: Erläutern'])
+  })
+})
 
 describe('analysis highlighting in structured documents', () => {
   // A heading the analysis merged into the following sentence, a list and a formula.

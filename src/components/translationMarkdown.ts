@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 deepsight GmbH
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import type { OperatorHighlight } from '@/operatorHighlights'
+import type { ComparedText, OperatorMatch } from '@/analysis/validation'
 import katex from 'katex'
 import { Marked, Renderer, type TokenizerAndRendererExtension } from 'marked'
 
@@ -99,53 +99,75 @@ export function renderTranslationMarkdown(text: string) {
   return markdown.parse(text, { async: false })
 }
 
-// Project the rendered Markdown so validation and highlighting count the same Unicode
-// characters. KaTeX emits multiple representations of each formula, so skip its subtree.
-export function translationDocument(markdown: string, operators: OperatorHighlight[] = []) {
+/** A range of the projected text [start, end) to mark as an operator. */
+export interface OperatorMark {
+  id: string
+  start: number
+  end: number
+  match: OperatorMatch
+}
+
+/**
+ * The ranges of the projected text to mark as operators: the operators with a match, if
+ * the analysis is of exactly this text.
+ */
+export function operatorMarks(text: string, operators?: ComparedText): OperatorMark[] {
+  if (!operators || operators.layout.text !== text) return []
+  return operators.layout.operators.flatMap((operator) => {
+    const match = operators.matches.get(operator.id)?.match
+    if (!match) return []
+    return operator.ranges.map((range) => ({ id: operator.id, ...range, match }))
+  })
+}
+
+// Project the rendered Markdown to the text that is validated, counting JavaScript string
+// units like the analysis layout. KaTeX emits multiple representations of each formula,
+// so skip its subtree.
+export function translationDocument(markdown: string, operators?: ComparedText) {
   const template = document.createElement('template')
   template.innerHTML = renderTranslationMarkdown(markdown)
-  const characters: string[] = []
+  let text = ''
   const runs: { node: Text; start: number; end: number }[] = []
 
   function visit(node: Node) {
     if (node instanceof Text) {
-      const start = characters.length
-      for (const character of node.data) characters.push(character)
-      runs.push({ node, start, end: characters.length })
+      const start = text.length
+      text += node.data
+      runs.push({ node, start, end: text.length })
     } else if (node instanceof Element && node.matches('.katex, .katex-display')) {
-      characters.push(' ')
+      text += ' '
     } else if (node instanceof HTMLBRElement) {
-      characters.push('\n')
+      text += '\n'
     } else {
       node.childNodes.forEach(visit)
     }
   }
   visit(template.content)
 
+  const marks = operatorMarks(text, operators)
   for (const run of runs) {
     const fragment = document.createDocumentFragment()
     let cursor = run.start
-    for (const [index, { start, end, token, match }] of operators.entries()) {
-      if (start >= run.end || end <= cursor || !match) continue
-      if (characters.slice(start, end).join('') !== token) continue
+    for (const { id, start, end, match } of marks) {
+      if (start >= run.end || end <= cursor) continue
       const from = Math.max(start, cursor)
       const to = Math.min(end, run.end)
-      fragment.append(characters.slice(cursor, from).join(''))
+      fragment.append(text.slice(cursor, from))
       const mark = document.createElement('span')
       mark.className = 'operator-highlight'
       mark.dataset.match = match
-      mark.dataset.operator = String(index)
+      mark.dataset.operator = id
       mark.dataset.side = 'output'
-      mark.setAttribute('aria-describedby', `operator-output-${index}`)
+      mark.setAttribute('aria-describedby', `operator-output-${id}`)
       mark.tabIndex = 0
-      mark.textContent = characters.slice(from, to).join('')
+      mark.textContent = text.slice(from, to)
       fragment.append(mark)
       cursor = to
     }
     if (cursor > run.start) {
-      fragment.append(characters.slice(cursor, run.end).join(''))
+      fragment.append(text.slice(cursor, run.end))
       run.node.replaceWith(fragment)
     }
   }
-  return { text: characters.join(''), html: template.innerHTML }
+  return { text, html: template.innerHTML }
 }

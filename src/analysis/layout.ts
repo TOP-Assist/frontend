@@ -10,7 +10,7 @@
  * adding up token lengths, so they are always counted in JavaScript string units.
  */
 
-import type { AnalysisResult, BarrierType } from '@/api'
+import type { AnalysisResult, BarrierType, OperatorDefinition } from '@/api'
 
 /** A half-open range [start, end) of text offsets. */
 export interface TextRange {
@@ -43,6 +43,20 @@ export interface Occurrence {
   fragments: string[]
 }
 
+/** An operator occurrence and where it is in the analysed text. */
+export interface LocatedOperator {
+  /** Identifies the operator as "<sentence>:<index in the sentence's operators>". */
+  id: string
+  sentence: number
+  definition: OperatorDefinition
+  /** The lemma by which the operator was recognized. */
+  lemma: string
+  /** The operator's text; non-adjacent parts are joined by an ellipsis. */
+  text: string
+  /** The ranges of its word tokens, to highlight. */
+  ranges: TextRange[]
+}
+
 /** A stretch of underlined text and all token-scoped occurrences it belongs to. */
 export interface Segment extends TextRange {
   sentence: number
@@ -57,6 +71,8 @@ export interface AnalysisLayout {
   /** Disjoint, sorted segments to underline. */
   segments: Segment[]
   parlance: TokenRef[]
+  /** All operators with a known definition, in text order. */
+  operators: LocatedOperator[]
   /** The word token covering a text offset, if any. */
   tokenAt(offset: number): { ref: TokenRef; text: string } | null
 }
@@ -86,6 +102,7 @@ export function layoutAnalysis(result: AnalysisResult): AnalysisLayout {
 
   const occurrences: Occurrence[] = []
   const segments: Segment[] = []
+  const operators: LocatedOperator[] = []
   result.sentences.forEach((sentence, sentenceIndex) => {
     const tokens = sentences[sentenceIndex]!.tokens
     const inSentence = (sentence.barriers ?? []).flatMap((barrier, index) => {
@@ -110,13 +127,26 @@ export function layoutAnalysis(result: AnalysisResult): AnalysisLayout {
       .filter((occurrence) => occurrence.type.scope === 'tokens')
       .map((occurrence) => ({
         id: occurrence.id,
-        ranges: runs(occurrence.tokens.filter((index) => tokens[index]?.isWord)).map(
-          ([first, last]) => ({ start: tokens[first]!.start, end: tokens[last]!.end }),
-        ),
+        ranges: wordRanges(occurrence.tokens, tokens),
       }))
     segments.push(
       ...segmentRanges(underlined).map((segment) => ({ ...segment, sentence: sentenceIndex })),
     )
+
+    ;(sentence.operators ?? []).forEach((operator, index) => {
+      const definition = result.operator_definitions[operator.operator]
+      if (!definition || !operator.tokens.length) return
+      operators.push({
+        id: `${sentenceIndex}:${index}`,
+        sentence: sentenceIndex,
+        definition,
+        lemma: operator.lemma,
+        text: runs(operator.tokens)
+          .map(([first, last]) => joinTokens(sentence.tokens.slice(first, last + 1)))
+          .join(' … '),
+        ranges: wordRanges(operator.tokens, tokens),
+      })
+    })
   })
 
   const parlance = result.sentences.flatMap((sentence, sentenceIndex) =>
@@ -131,6 +161,7 @@ export function layoutAnalysis(result: AnalysisResult): AnalysisLayout {
     occurrences,
     segments,
     parlance,
+    operators,
     tokenAt(position) {
       for (const [sentenceIndex, sentence] of sentences.entries()) {
         if (position < sentence.start || position >= sentence.end) continue
@@ -154,6 +185,14 @@ function runs(indices: readonly number[]): [number, number][] {
     else result.push([index, index])
   }
   return result
+}
+
+/** The ranges of the word tokens among some token indices, consecutive tokens merged. */
+function wordRanges(indices: readonly number[], tokens: readonly TokenLayout[]): TextRange[] {
+  return runs(indices.filter((index) => tokens[index]?.isWord)).map(([first, last]) => ({
+    start: tokens[first]!.start,
+    end: tokens[last]!.end,
+  }))
 }
 
 function joinTokens(tokens: readonly { text: string; whitespace: string }[]): string {

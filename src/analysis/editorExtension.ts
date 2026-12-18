@@ -15,13 +15,21 @@ import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { AnalysisLayout, Occurrence, TokenRef } from './layout'
 import { docText } from './positions'
 import { mapTrackedRanges, type TrackedRange } from './tracking'
+import type { MatchedOperator } from './validation'
 
 export interface AnalysisHighlightOptions {
+  /** Identifies the analysis, so that one editor can show several; see `createAnalysisKey`. */
+  key?: AnalysisKey
   getLayout: () => AnalysisLayout | null
   getActiveOccurrences: () => ReadonlySet<string>
   getParlanceTokens: () => ReadonlySet<TokenRef>
   showBarriers: () => boolean
   showParlance: () => boolean
+  showOperators: () => boolean
+  /** How the operators compare to the operators of another text, by operator id. */
+  getOperatorMatches?: () => ReadonlyMap<string, MatchedOperator>
+  /** Whether to mark the text outside of the analysed sentences; `true` by default. */
+  markUnanalysed?: boolean
   /** Called whenever the set of sentences that still match the analysis changes. */
   onAnalysedSentencesChange: (sentences: Set<number>) => void
   /** Called whenever the caret of the focused editor moves, with the barriers under it. */
@@ -46,12 +54,23 @@ interface ShownAnalysis {
   placements: ReadonlyMap<number, Placement>
 }
 
-/** `null` while no analysis is shown. */
-const analysisKey = new PluginKey<ShownAnalysis | null>('analysis')
+/** Identifies an analysis shown in the editor; its state is `null` while none is shown. */
+export type AnalysisKey = PluginKey<ShownAnalysis | null>
+
+/** A key for an analysis shown in addition to the default one. */
+export function createAnalysisKey(name: string): AnalysisKey {
+  return new PluginKey(name)
+}
+
+const analysisKey = createAnalysisKey('analysis')
 
 /** Show `layout` in the editor; sentences whose text no longer matches count as changed. */
-export function showAnalysis(view: EditorView, layout: AnalysisLayout | null) {
-  view.dispatch(showAnalysisTransaction(view.state, layout))
+export function showAnalysis(
+  view: EditorView,
+  layout: AnalysisLayout | null,
+  key: AnalysisKey = analysisKey,
+) {
+  view.dispatch(showAnalysisTransaction(view.state, layout, key))
 }
 
 /**
@@ -63,6 +82,7 @@ export function showAnalysis(view: EditorView, layout: AnalysisLayout | null) {
 export function showAnalysisTransaction(
   state: EditorState,
   layout: AnalysisLayout | null,
+  key: AnalysisKey = analysisKey,
   located?: ReadonlyMap<number, number>,
 ) {
   let shown: ShownAnalysis | null = null
@@ -90,7 +110,7 @@ export function showAnalysisTransaction(
     })
     shown = { ranges, placements }
   }
-  return state.tr.setMeta(analysisKey, shown)
+  return state.tr.setMeta(key, shown)
 }
 
 /**
@@ -102,9 +122,10 @@ export function relocateAnalysisTransaction(
   state: EditorState,
   previous: EditorState,
   layout: AnalysisLayout | null,
+  key: AnalysisKey = analysisKey,
 ) {
-  const shown = analysisKey.getState(previous)
-  if (!layout || !shown) return showAnalysisTransaction(state, layout)
+  const shown = key.getState(previous)
+  if (!layout || !shown) return showAnalysisTransaction(state, layout, key)
 
   const before = docText(previous.doc)
   const after = docText(state.doc).text
@@ -130,7 +151,7 @@ export function relocateAnalysisTransaction(
     else if (start > before.text.length - suffix)
       located.set(range.sentence, start + after.length - before.text.length)
   }
-  return showAnalysisTransaction(state, layout, located)
+  return showAnalysisTransaction(state, layout, key, located)
 }
 
 /** The document range of the analysed text [start, end) within a tracked sentence. */
@@ -170,21 +191,26 @@ export function analysisOffsetAt(state: EditorState, pos: number): number | null
   return found ? offsetIn(found.range, found.placement, pos) : null
 }
 
-export function createAnalysisHighlight(options: AnalysisHighlightOptions) {
+/** An editor extension showing an analysis; `name` must be unique among the extensions. */
+export function createAnalysisHighlight(
+  options: AnalysisHighlightOptions,
+  name = 'analysisHighlight',
+) {
   return Extension.create({
-    name: 'analysisHighlight',
+    name,
     addProseMirrorPlugins: () => [createAnalysisPlugin(options)],
   })
 }
 
 /** The ProseMirror plugin behind `createAnalysisHighlight`. */
 export function createAnalysisPlugin(options: AnalysisHighlightOptions) {
+  const key = options.key ?? analysisKey
   return new Plugin<ShownAnalysis | null>({
-    key: analysisKey,
+    key,
     state: {
       init: () => null,
       apply(tr, shown) {
-        const meta = tr.getMeta(analysisKey) as ShownAnalysis | null | undefined
+        const meta = tr.getMeta(key) as ShownAnalysis | null | undefined
         if (meta !== undefined) return meta
         if (shown && tr.docChanged) {
           const ranges = mapTrackedRanges(shown.ranges, tr.mapping)
@@ -196,7 +222,7 @@ export function createAnalysisPlugin(options: AnalysisHighlightOptions) {
     props: {
       decorations: (state) => decorate(state, options),
       attributes: (state): Record<string, string> =>
-        analysisKey.getState(state) && options.getActiveOccurrences().size
+        key.getState(state) && options.getActiveOccurrences().size
           ? { class: 'has-active-barrier' }
           : {},
     },
@@ -204,7 +230,7 @@ export function createAnalysisPlugin(options: AnalysisHighlightOptions) {
       let analysed: string | undefined
       return {
         update(view, previous) {
-          const ranges = analysisKey.getState(view.state)?.ranges ?? []
+          const ranges = key.getState(view.state)?.ranges ?? []
           const sentences = ranges.map((r) => r.sentence)
           if (sentences.join() !== analysed) {
             analysed = sentences.join()
@@ -226,7 +252,7 @@ export function createAnalysisPlugin(options: AnalysisHighlightOptions) {
 /** Token-scoped occurrences underlined at a document position (end inclusive). */
 function occurrencesAt(state: EditorState, options: AnalysisHighlightOptions, pos: number) {
   const layout = options.getLayout()
-  const found = sentenceAt(analysisKey.getState(state), pos, true)
+  const found = sentenceAt((options.key ?? analysisKey).getState(state), pos, true)
   if (!layout || !found) return []
   const offset = offsetIn(found.range, found.placement, pos)
   if (offset === null) return []
@@ -238,10 +264,11 @@ function occurrencesAt(state: EditorState, options: AnalysisHighlightOptions, po
 
 function decorate(state: EditorState, options: AnalysisHighlightOptions): DecorationSet | null {
   const layout = options.getLayout()
-  const shown = analysisKey.getState(state)
+  const shown = (options.key ?? analysisKey).getState(state)
   const showBarriers = options.showBarriers()
   const showParlance = options.showParlance()
-  if (!layout || !shown || (!showBarriers && !showParlance)) return null
+  const showOperators = options.showOperators()
+  if (!layout || !shown || (!showBarriers && !showParlance && !showOperators)) return null
 
   const bySentence = new Map(shown.ranges.map((range) => [range.sentence, range]))
   const locate = (sentence: number, start: number, end: number) => {
@@ -321,7 +348,36 @@ function decorate(state: EditorState, options: AnalysisHighlightOptions): Decora
     }
   }
 
-  decorations.push(...unanalysedDecorations(state.doc, shown.ranges))
+  if (showOperators) {
+    const matches = options.getOperatorMatches?.()
+    for (const operator of layout.operators) {
+      const match = matches?.get(operator.id)?.match
+      for (const range of operator.ranges) {
+        const located = locate(operator.sentence, range.start, range.end)
+        if (!located) continue
+        // The editor holds the input text of a translation, see `OperatorInspector`.
+        const attributes: Record<string, string> = {
+          class: 'operator-highlight',
+          'data-operator': operator.id,
+          'data-side': 'input',
+          'aria-describedby': `operator-input-${operator.id}`,
+          tabindex: '0',
+        }
+        if (match) attributes['data-match'] = match
+        decorations.push(
+          Decoration.inline(located.from, located.to, attributes, {
+            kind: 'operator',
+            operator: operator.id,
+            match,
+          }),
+        )
+      }
+    }
+  }
+
+  if (options.markUnanalysed ?? true) {
+    decorations.push(...unanalysedDecorations(state.doc, shown.ranges))
+  }
   return DecorationSet.create(state.doc, decorations)
 }
 

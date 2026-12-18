@@ -4,12 +4,6 @@
 
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 
-interface TextSpan {
-  start: number
-  end: number
-  token: string
-}
-
 const projections = new WeakMap<ProseMirrorNode, ReturnType<typeof projectText>>()
 
 function projectText(doc: ProseMirrorNode) {
@@ -51,15 +45,4 @@ export function editorText(doc: ProseMirrorNode) {
     projections.set(doc, projection)
   }
   return projection
-}
-
-export function documentRange(doc: ProseMirrorNode, span: TextSpan) {
-  const { positions, characters } = editorText(doc)
-  if (span.start >= span.end || characters.slice(span.start, span.end).join('') !== span.token) {
-    return null
-  }
-  const from = positions[span.start]
-  const last = positions[span.end - 1]
-  if (from === undefined || last === undefined) return null
-  return { from, to: last + characters[span.end - 1]!.length }
 }
